@@ -1052,7 +1052,7 @@ try {
   if (productTriggered) {
     signoffTriggers.push(evalSignoffKind(
       'product',
-      SG.product?.trigger === 'ui-paths' ? '命中 UI 路径(' + uiPathFiles.slice(0, 3).join(' / ') + ')' :
+      SG.product?.trigger === 'ui-paths' ? `命中 UI 路径(${uiFiles.slice(0, 3).join(' / ')}${uiFiles.length > 3 ? ' 等' : ''})` :
         [type === 'feat' ? 'feat 类型' : '', touchesUi ? `命中 UI 路径(${uiFiles.slice(0, 3).join(' / ')}${uiFiles.length > 3 ? ' 等' : ''})` : ''].filter(Boolean).join(' + '),
       { uiFiles: uiFiles.slice(0, 30), uiTypeDeclFiles, uiTestFiles: uiTestFiles.slice(0, 30), touchesUi, maintainerReviews, maintainerApprovals },
     ));
