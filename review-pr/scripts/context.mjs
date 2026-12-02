@@ -29,6 +29,7 @@
 // --cached-context <file>:仅复用同 head/base 且 hash 一致的 diff/files；其余资料实时重取。
 
 import { parseRepo, parsePR, gh, ghJson, ghGraphql, classifyHeadChecks, fetchCiRollup, classifyRollupContexts, evaluateCiStatus, probeBranchProtection, loadOrgRosters, parseRosterLine, print, fail, fetchOpenPrSnapshot, computePrSetFingerprint, SCAN_STATE_FILE, spawnScriptJson, mapPool, parseLastHoldMarker, parseSignoffReleaseEvents, selectTrustedSignoffReleases, SIGNOFF_LABEL_DEFAULT, LEGACY_GATE_LABELS, parseFingerprintGuard, matchPathPatterns, loadRules, loadMaintainerAuthoritySnapshot, evaluateMaintainerApprovalPolicy, isApprovalPendingReviewDecision, evaluateSignoffBlocking, botCheckActivity, evaluateBotSettleSinceReady, toHeadPushedAt, evaluateMaintainerReview, latestSubstantiveReviews, RISKY_HARD_BASE_PATTERNS, RISKY_SOFT_BASE_PATTERNS, REMOVED_GUARD_RE, COMMENT_ONLY_RE, scanBoundaryLine, matchNewDependency, loadDisplayLabelConfig, computeDisplayLabels, stateFile, isUiTestPath, fetchPrCommentsWithAuthorType, isBotComment } from './lib.mjs';
+import { fetchDiscussionIssueComments } from './lib.mjs';
 import { readFileSync } from 'node:fs';
 import { atomicWriteJson, fetchStaleRebase, fetchAllReviewThreads, fetchGraphqlConnection, fetchRestPages } from './lib.mjs';
 // [MIVO-PATCH identity-env]
@@ -775,9 +776,10 @@ try {
     const issueNum = holdMarker?.issueNumber ?? null;
     if (issueNum) {
       try {
-        // [MIVO-PATCH reviewer-app] 评论走带作者类型的分页 REST(gh issue view --json comments 对 bot 只给裸 login,认不出是不是 bot);issue 元数据单独读。
         const issueMeta = ghJson(['issue', 'view', String(issueNum), '--repo', slug, '--json', 'state,updatedAt,title,body']);
-        issueMeta.comments = fetchPrCommentsWithAuthorType(slug, issueNum);
+        issueMeta.comments = repoAdminSource
+          ? fetchDiscussionIssueComments(slug, issueNum)
+          : fetchPrCommentsWithAuthorType(slug, issueNum);
         // 维护者留言两个来源:① 维护者成员本人直接评论;② Slack 同步 bot 代发的评论——
         // GitHub 作者是 bot,真实发言人在正文「发送者:<名字>」里,拿名字去 org 名录反查
         // GitHub 账号(要求唯一命中)再对维护者。名录只在真的碰到 bot 评论时才加载(省 IO)。
@@ -785,14 +787,16 @@ try {
         const unattributedSlackComments = [];
         let maintainerErrors = null;
         let orgRosterCache = null;
+        const slackBots = repoAdminSource ? SLACK_SYNC_BOTS.map(normalizeBotLogin) : SLACK_SYNC_BOTS;
         for (const c of issueMeta.comments ?? []) {
+          if (repoAdminSource && c.isMinimized) continue;
           const login = c.author?.login ?? '';
           // Bot(含审查 App)的留言不是维护者留言,即使 login 恰好在维护者集合里。
           if (!isBotComment(c) && maintainerFn(login)) {
             maintainerComments.push({ author: login, createdAt: c.createdAt, body: clip(c.body, 600) });
             continue;
           }
-          if (!SLACK_SYNC_BOTS.includes(normalizeBotLogin(login))) continue;
+          if (!slackBots.includes(normalizeBotLogin(login)) || (repoAdminSource && !isBotComment(c))) continue;
           // 新版同步署名:「来自 Slack #<频道> · @<GitHub login>(<显示名>)」——直接带 GitHub
           // 账号,零反查即可归属(信任锚仍是 bot 作者本身,普通用户的评论进不了本分支)。
           const inlineLogin = (c.body ?? '').match(/来自\s*Slack[^\n]*?·\s*@([A-Za-z0-9][A-Za-z0-9-]*)/)?.[1] ?? null;
@@ -1048,7 +1052,7 @@ try {
   if (productTriggered) {
     signoffTriggers.push(evalSignoffKind(
       'product',
-      SG.product?.trigger === 'ui-paths' ? '命中 UI 路径(' + uiPathFiles.slice(0, 3).join(' / ') + ')' :
+      SG.product?.trigger === 'ui-paths' ? `命中 UI 路径(${uiFiles.slice(0, 3).join(' / ')}${uiFiles.length > 3 ? ' 等' : ''})` :
         [type === 'feat' ? 'feat 类型' : '', touchesUi ? `命中 UI 路径(${uiFiles.slice(0, 3).join(' / ')}${uiFiles.length > 3 ? ' 等' : ''})` : ''].filter(Boolean).join(' + '),
       { uiFiles: uiFiles.slice(0, 30), uiTypeDeclFiles, uiTestFiles: uiTestFiles.slice(0, 30), touchesUi, maintainerReviews, maintainerApprovals },
     ));

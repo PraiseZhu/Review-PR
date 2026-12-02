@@ -107,6 +107,7 @@
       "uiPaths": [
         "modules/canvas/src/workspace/",
         "modules/canvas/src/cindy/",
+        "modules/canvas/src/pages/",
         "modules/canvas/public/",
         "modules/panel/",
         "app/",

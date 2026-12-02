@@ -1207,6 +1207,32 @@ export function isBotComment(comment) {
   return Boolean(normalizeReviewActor(reviewRecordActor(comment))?.isBot);
 }
 
+const ISSUE_COMMENTS_PAGE_QUERY = `
+  query($owner:String!,$repo:String!,$num:Int!,$cursor:String){
+    repository(owner:$owner,name:$repo){
+      issue(number:$num){
+        comments(first:100,after:$cursor){
+          totalCount
+          pageInfo{ hasNextPage endCursor }
+          nodes{ body createdAt updatedAt url isMinimized author{ login __typename } }
+        }
+      }
+    }
+  }`;
+
+export function fetchDiscussionIssueComments(slug, issueNumber, options = {}) {
+  const [owner, repo] = slug.split('/');
+  const comments = fetchGraphqlConnection(ISSUE_COMMENTS_PAGE_QUERY, { owner, repo, num: Number(issueNumber) }, (data) => {
+    const connection = data?.repository?.issue?.comments;
+    if (!Number.isInteger(connection?.totalCount)) throw new Error('确认 issue 评论缺少 totalCount');
+    return connection;
+  }, options);
+  if (comments.some((comment) => typeof comment.isMinimized !== 'boolean')) {
+    throw new Error('确认 issue 评论缺少 isMinimized');
+  }
+  return comments;
+}
+
 /**
  * PR 主讨论区评论,作者带类型(REST 的 user.type → __typename)。
  * `gh pr view --json comments` 对 bot 只给裸 login(github-actions、praisebuild,没有 [bot] 也没有类型),
@@ -3917,9 +3943,12 @@ export function isProductSignoffEnabled(rules = loadRules()) {
   return rules.signoffGate?.product?.enabled !== false;
 }
 
-export function shouldTriggerProductSignoff({ type, touchesUi, uiPathFiles, authorIsMaintainer }, rules = loadRules()) {
+export function shouldTriggerProductSignoff({ type, touchesUi, uiPathFiles = [], authorIsMaintainer }, rules = loadRules()) {
   if (!isProductSignoffEnabled(rules)) return false;
-  if (rules.signoffGate?.product?.trigger === 'ui-paths') return !authorIsMaintainer && uiPathFiles.length > 0;
+  if (rules.signoffGate?.product?.trigger === 'ui-paths') {
+    const hasUi = touchesUi ?? uiPathFiles.some((path) => !path.toLowerCase().endsWith('.d.ts') && !isUiTestPath(path));
+    return !authorIsMaintainer && Boolean(hasUi);
+  }
   return type === 'feat' || touchesUi;
 }
 
