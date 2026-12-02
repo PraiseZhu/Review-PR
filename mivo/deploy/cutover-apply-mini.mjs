@@ -238,37 +238,6 @@ export function toLiveMiniStep(home) {
   return scriptStep(MINI_CONFIG_REL, previous, config.mode === 'live' ? previous : JSON.stringify({ ...config, mode: 'live' }, null, 2) + '\n', config.mode, 'live');
 }
 
-function toQaRoutes(script, oldRepo, newRepo, installationId) {
-  const newline = script.includes('\r\n') ? '\r\n' : '\n';
-  const lines = script.split(newline);
-  const start = lines.indexOf('pqa_installation() {');
-  const caseStart = start + 1;
-  const caseEnd = lines.findIndex((line, index) => index > caseStart && line.trim() === 'esac');
-  const body = lines.slice(caseStart + 1, caseEnd);
-  const oldRoutes = body.filter((line) => line.trimStart().startsWith(oldRepo + ')'));
-  const newRoutes = body.filter((line) => line.trimStart().startsWith(newRepo + ')'));
-  const oldMatch = /^([ \t]*)\S+\) echo (\d+) ;;$/.exec(oldRoutes[0] ?? '');
-  const header = lines.findIndex((line) => line.startsWith('# Installations: '));
-  const oldMapping = oldRepo + ' -> ' + oldMatch?.[2];
-  if (start < 0 || lines[caseStart]?.trim() !== 'case "$1" in' || caseEnd < 0 ||
-      oldRoutes.length !== 1 || !oldMatch || newRoutes.length > 1 || header < 0 ||
-      !lines[header].includes(oldMapping)) throw new Error('praise-qa-gh.sh 安装路由或映射说明格式不符，不修改');
-  const newMapping = newRepo + ' -> ' + installationId;
-  if (newRoutes.length) {
-    const route = newRoutes[0];
-    const match = /^([ \t]*)\S+\) echo (\d+) ;;$/.exec(route);
-    if (!match) throw new Error('praise-qa-gh.sh 新仓安装路由格式不符，不修改');
-    const priorMapping = newRepo + ' -> ' + match[2];
-    if (!lines[header].includes(priorMapping)) throw new Error('praise-qa-gh.sh 新仓映射说明和 case 不一致，不修改');
-    lines[header] = lines[header].replace(priorMapping, newMapping);
-    lines[caseStart + 1 + body.indexOf(route)] = match[1] + newRepo + ') echo ' + installationId + ' ;;';
-  } else {
-    if (lines[header].includes(newRepo + ' -> ')) throw new Error('praise-qa-gh.sh 新仓映射说明和 case 不一致，不修改');
-    lines[header] = lines[header].replace(oldMapping, oldMapping + ', ' + newMapping);
-    lines.splice(caseStart + 1, 0, oldMatch[1] + newRepo + ') echo ' + installationId + ' ;;');
-  }
-  return lines.join(newline);
-}
 
 export function readMiniState(manifest, { home, installer, isolated }) {
   const { oldRepo, newRepo, kind, defaultBranch, oldBranch, transferOrigins, rehearsalInstallationIds } = manifest;
@@ -303,15 +272,6 @@ export function readMiniState(manifest, { home, installer, isolated }) {
     }, rehearsalInstallationIds ? 'installationId：替身，未实测' : undefined);
   }
 
-  const qaFile = root + '/praise-qa-gh.sh';
-  const qa = fileDigest(localPath(home, qaFile));
-  const appId = /^PQA_APP_ID="\$\{PRAISE_QA_APP_ID:-(\d+)\}"\r?$/m.exec(qa)?.[1];
-  const keyPath = /^PQA_KEY="\$\{PRAISE_QA_KEY:-([^}]+)\}"\r?$/m.exec(qa)?.[1];
-  const qaId = rehearsalInstallationIds ? rehearsalInstallationIds['praise-qa'] :
-    toInstallationId(home, { appId, keyPath }, newRepo, 'Praise QA');
-  const newQa = toQaRoutes(qa, oldRepo, newRepo, qaId);
-  steps.push({ ...scriptStep(qaFile, qa, newQa, oldRepo, newRepo),
-    note: rehearsalInstallationIds ? 'installationId：替身，未实测' : undefined });
 
   const checks = root + '/monitor/scripts/schedule-checks';
   const [oldOwner, oldName] = oldRepo.split('/');

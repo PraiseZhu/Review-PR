@@ -10,8 +10,9 @@ import { mergeChecks, mergeApprovals, readCutoverPr, readReviewSkillSha, readyLa
 import { executeMini, miniPlist, prepareMiniStep, readMergeMini, toMonitorScript, toSweeperScript, undoMini } from './cutover-apply-mini.mjs';
 import { readJournal, runMergeCutover, runRollback } from './cutover-apply.mjs';
 import { toRunnerBatch, waitForSeats } from './cutover-apply-server.mjs';
-import { verifySelfTestResult } from './cutover-apply-merge.mjs';
+import { checkMergeIntakePolicy, verifySelfTestResult } from './cutover-apply-merge.mjs';
 import { toCutoverInventory } from './cutover-apply-cindy.mjs';
+import { praiseBuildProbes, verifyPraiseBuildRoutes } from './cutover-apply-praisebuild.mjs';
 
 const cli = fileURLToPath(new URL('./cutover.mjs', import.meta.url));
 const oldRepo = 'xindong/mivo-canvas-plugin';
@@ -130,6 +131,28 @@ test('SC7: only a clean full dry-run report on the same head, skill and first-ba
   }
 });
 
+test('SC7: PraiseBuild probes use the exact new-repo requests and reject personal-account routes', () => {
+  const probes = praiseBuildProbes(manifest.selfTestPr);
+  assert.deepEqual(probes.map(({ argv }) => argv), [
+    ['api', 'repos/xindong/cindy-mivo-plugin/collaborators', '--method', 'GET', '--paginate', '--slurp',
+      '-f', 'affiliation=all', '-f', 'permission=admin', '-f', 'per_page=100'],
+    ['api', 'repos/xindong/cindy-mivo-plugin/issues/100/labels', '--method', 'POST', '-f', 'labels[]=mivo-review:merge-ready'],
+    ['api', 'repos/xindong/cindy-mivo-plugin/issues/100/labels/mivo-review%3Amerge-ready', '--method', 'DELETE'],
+  ]);
+  const explain = (home, argv) => {
+    assert.equal(home, '/example-mini');
+    return { app: 'praisebuild', route: argv[3] === 'GET' ? 'app' : 'app-write', category: 'issues' };
+  };
+  const binding = { home: '/example-mini', manifest, explain };
+  assert.doesNotThrow(() => verifyPraiseBuildRoutes(binding));
+  for (const route of ['user', 'app>user']) {
+    assert.throws(() => verifyPraiseBuildRoutes({ ...binding, explain: () => ({ app: 'praisebuild', route }) }), /读协作者权限.*保留 dry-run/);
+  }
+  assert.throws(() => verifyPraiseBuildRoutes({ ...binding, explain: (home, argv) =>
+    argv[3] === 'DELETE' ? { app: 'other', route: 'app-write', category: 'issues' } : explain(home, argv) }), /撤接单标签.*保留 dry-run/);
+  assert.throws(() => verifyPraiseBuildRoutes({ ...binding, manifest: { ...manifest, newRepo: oldRepo } }), /仅限本次新仓/);
+});
+
 test('SC8: ordered, token-free batches, with timeout naming missing seats', async () => {
   for (const [batch, span] of [[1, '1-5'], [2, '6-40']]) {
     const { body } = toRunnerBatch(manifest, batch);
@@ -167,6 +190,34 @@ test('SC5/SC9: Mini target lookup uses config / per-worktree origin; known inven
   assert.match(inventory.devices['Cindy Linux'], /离线/);
   assert.deepEqual(inventory.external.map(({ issue }) => issue), [58, 48]);
   for (const row of inventory.tasks) assert.ok(row.id && row.original && row.next && ['改', '核对', '不迁移', '保留'].includes(row.disposition));
+});
+
+test('Mini 写入前挡住不匹配的接单标签、写入者和非 admin 批准门', () => {
+  const auto_intake = { label: readyLabel, label_actors: ['praisebuild[bot]'] };
+  const policy = { auto_intake, mivo_require_non_admin_approval: true };
+  assert.doesNotThrow(() => checkMergeIntakePolicy(policy));
+  assert.throws(() => checkMergeIntakePolicy({ ...policy, auto_intake: { ...auto_intake, label: 'review:merge-ready' } }), /标签未对齐/);
+  assert.throws(() => checkMergeIntakePolicy({ ...policy, auto_intake: { ...auto_intake, label_actors: ['praisebuild[bot]', 'github-actions[bot]'] } }), /写入者必须仅为/);
+  assert.throws(() => checkMergeIntakePolicy({ ...policy, mivo_require_non_admin_approval: false }), /未启用.*批准门/);
+});
+
+test('Devin 与验收机不迁移；merge 演练只需 PraiseBuild，Vigil 分类仍迁', () => {
+  const rehearsal = toManifest(JSON.stringify({ ...manifest, rehearsal: true, rehearsalInstallationIds: { praisebuild: 17 } }));
+  assert.deepEqual(rehearsal.rehearsalInstallationIds, { praisebuild: 17 });
+  const inventory = toCutoverInventory();
+  assert.equal(inventory.devinExclusion.disposition, '不迁移');
+  assert.match(inventory.devinExclusion.reason, /2026-12-02/);
+  const tasks = inventory.tasks.filter(({ task }) => task.includes('Devin'));
+  assert.equal(tasks.length, 2);
+  for (const { disposition, original, next, reason } of tasks) {
+    assert.equal(disposition, '不迁移');
+    assert.equal(original, next);
+    assert.match(reason, /2026-12-02/);
+  }
+  const qa = inventory.mini.find(({ name }) => name === '验收机');
+  assert.equal(qa.disposition, '不迁移');
+  assert.match(qa.path, /praise-qa-gh\.sh,check-queue\.sh/);
+  assert.equal(inventory.mini.find(({ name }) => name === 'Vigil prio-sync').disposition, '改');
 });
 
 test('SC5/SC6: scoped fresh install archives just the instance and restores config, plist and old mirror bytes', async (t) => {

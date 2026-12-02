@@ -788,7 +788,9 @@ Mini 按实例配置的 `targetRepo`，服务器按派发入参 `target_repo`，
 新增仓时，在 `review-pr/config/repos/` 下加小写仓名档案，指向该仓的 `pr-rules.json`、`rule-map.md` 和 `mivo/config/repos/` 下的 `review-features.json`；填目标仓内的工作流、交接、产品规则和预检路径。段落在规则 JSON 中声明，交接范围与仓方管理的标签在档案里声明。老仓档案直接引用原文件，沙箱档案显式继承老路径并选沙箱规则；老仓和沙箱保留原来的规则及开关文件覆盖入口，新仓不受旧覆盖变量影响。老仓任务书和 `specDigest` 不变。
 
 新仓的 `canvas`、`joint` 要有交接，`mivo`、`docs` 只提示。新仓的七个同名状态标签由 `mivo-policy` / `mivo-verify` 管理；审查机不建、不改、不贴、不摘，继续以当前提交的检查和评审事实判门。`--drift`、`--preview` 用清单中 `newRepo` 的档案；可用 `--new-ref` 只读验证尚未合入的链路分支。
-本次换仓从 `xindong/mivo-canvas-plugin` 到 `xindong/cindy-mivo-plugin`。实例名仍为 `mivo`；只归档其旧状态和镜像，不换主检出或任何 `_ops` 副本的远端。生命线 v3、Bug Doctor、issue 评估、产品规则伙伴、Praise QA 与验收队列、Mivo watcher 都不迁移。PraiseWatch、PraiseTriage 路由保持原样。
+本次换仓从 `xindong/mivo-canvas-plugin` 到 `xindong/cindy-mivo-plugin`。实例名仍为 `mivo`；只归档其旧状态和镜像，不换主检出或任何 `_ops` 副本的远端。生命线 v3、Bug Doctor、issue 评估、产品规则伙伴、Mivo watcher 不迁移；PraiseWatch、PraiseTriage 路由保持原样。
+
+按用户 2026-12-02 的决定，Devin 及其验收机、QA 自动化都不迁移：不改 `praise-qa-gh.sh`、`check-queue.sh`，不查 Praise QA 在新仓的安装，不安装 PraiseDevin。Vigil prio-sync 不属于 Devin，照常为新仓登记优先级分类。
 
 #### 迁移前：全部确认后再排窗口
 
@@ -812,7 +814,8 @@ node mivo/deploy/cutover.mjs --manifest _tmp/cutover.json --plan
 3. **执行人（Mini，以 PraiseZhu 访问 GitHub）**：收到用户本次迁移指令后执行 `node mivo/deploy/cutover.mjs --manifest _tmp/cutover.json --apply all --yes`。核对脚本输出的备份目录、各批次状态和下面的顺序：
    - GitHub 先核两个 PR 的当前 head 和合并性，再合 #23；只补缺失标签和 secret（包括我方的 `mivo-review:merge-ready`）。先停老仓 Slack 同步和两项致谢，再合 #26、启用新仓的两项工作流。此后才加 A（`mivo-policy`、`mivo-verify`、`review-pr` 都必需，不可绕过）和 B（批准要求，仅仓库 admin 与 Praise Merge 可绕过）。老仓 issue 的 Slack 回复此后不再同步回老仓。
    - 脚本把第一批 1–5 座位的交接清单贴到 #24，管理员按现场确认的命令撤旧注册、预演、正式注册并验证。新仓必须有这 5 个带 `mivo-review` 标签的命名座位在线，同名老仓座位不再在线，才继续。
-   - Mini 重装成 `dry-run`。只认本轮 Mini 判门派发、服务器在第一批座位上同 head/同版本完成且结论干净的结果；没过保持 `dry-run`。通过后 Mini 和新仓变量自动转 `live`。
+   - **Mini 执行人**：先按 Review-PR #268 的安装说明更新 PraiseBuild、PraiseWatch、PraiseTriage 三个路由目录，读回确认三处是同一新版，再改 PraiseBuild 的新仓配置。版本不一致、缺少说明或路由不兼容时停止；不改 PraiseWatch、PraiseTriage 的配置。
+   - Mini 重装成 `dry-run`。在新仓的 PraiseBuild 路由中核对加、撤 `mivo-review:merge-ready` 和读取协作者权限都走 App，不回落到 PraiseZhu；不扩大旧仓路由。再核对本轮 Mini 判门派发、服务器在第一批座位上同 head/同版本完成且结论干净。路由接不住、回落个人账号或审查没过，都保持 `dry-run`；全部通过才将 Mini 和新仓变量转 `live`。
    - 脚本停老仓 `review-pr.yml`、`review-model-check.yml` 和 `review-watchdog.yml`，不动 `pr-handoff.yml`；随后才在 #24 交接第二批 6–40。管理员执行后以全部 40 个命名座位在线确认。老仓剩余 PR 此后不再自动审查。
 4. **主控**：用户说「合并」后，再合入 ai-workspace#48、project-skills#58 的 PR，同步到五台电脑并核对版本。按 `--plan` 的 Cindy 清单逐项核对原句，只改标为「改」的任务；任务 ID、设备、原句和新句都在清单，核实后恢复每天换版本。扫地僧按来源仓和 PR 号判断，来历不明则不动。
 5. **主控 / 相关伙伴**：跟踪新仓第一个真实 PR，确认前置审查、服务器审查、合并伙伴和致谢都有结果；再核对新 issue 的 Slack 双向同步、看门狗状态，以及旧仓范围外任务仍读旧仓。
@@ -820,6 +823,7 @@ node mivo/deploy/cutover.mjs --manifest _tmp/cutover.json --plan
 #### 回滚
 
 - **执行人**：停后续迁移和自动换版，通知服务器管理员；先用 `node mivo/deploy/cutover.mjs --rollback <备份目录>` 核对步骤数，执行时加 `--yes`。确认旧工作流与变量恢复、只删除本轮新建且未改变的 A/B 规则、Mini 旧实例配置和镜像恢复。备份不含 secret 值，按私有资料保管；有结果不明的写入先人工核对。
+- **Mini 执行人**：如需回退新版路由，按 #268 的回滚说明恢复三个目录并核对版本一致；不改 App 的密钥或其他运行配置。
 - **服务器管理员**：按 #24 恢复已迁座位的旧仓注册并确认在线。**PR 作者**按输出的 `git revert <SHA>` 另开回退 PR；脚本不回退合并、不替主控改 Cindy 或仓外引用。**主控**按清单恢复做过的提示词改动，确认路由和版本后再恢复自动任务。
 - **演练**：只允许本人私有骨架仓和隔离 HOME；Mini 用替身安装器、不放真实令牌和私钥。积累的运行备份不入库。
 

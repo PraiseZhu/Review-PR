@@ -31,16 +31,16 @@ export function toManifest(text) {
   if (typeof runnerLabel !== 'string' || !LABEL_RE.test(runnerLabel)) throw bad('runnerLabel', '须是 runner 标签名');
   if (Object.hasOwn(raw, 'rehearsal') && typeof raw.rehearsal !== 'boolean') throw bad('rehearsal', '须是布尔值');
   const fixtureIds = raw.rehearsalInstallationIds;
-  const appNames = ['praisebuild', 'praisetriage', 'praisewatch', 'praise-qa'];
+  const rulesMode = raw.rulesMode ?? 'copy';
+  if (!['copy', 'merge'].includes(rulesMode)) throw bad('rulesMode', '须是 copy 或 merge');
+  const appNames = rulesMode === 'merge' ? ['praisebuild'] : ['praisebuild', 'praisetriage', 'praisewatch'];
   if (Object.hasOwn(raw, 'rehearsalInstallationIds') && (!raw.rehearsal || !fixtureIds ||
       typeof fixtureIds !== 'object' || Object.keys(fixtureIds).length !== appNames.length ||
       !appNames.every((name) => Number.isSafeInteger(fixtureIds[name]) && fixtureIds[name] > 0) ||
       new Set(Object.values(fixtureIds)).size !== appNames.length)) {
-    throw new Error('rehearsalInstallationIds 仅允许用于 rehearsal，须提供四个 App 各自不同的正整数 ID');
+    throw new Error('rehearsalInstallationIds 仅允许用于 rehearsal，须为 ' + appNames.join('、') + ' 提供各自不同的正整数 ID');
   }
   if (Object.hasOwn(raw, 'transferOrigins') && typeof raw.transferOrigins !== 'boolean') throw bad('transferOrigins', '须是布尔值');
-  const rulesMode = raw.rulesMode ?? 'copy';
-  if (!['copy', 'merge'].includes(rulesMode)) throw bad('rulesMode', '须是 copy 或 merge');
   const merge = {};
   if (rulesMode === 'merge') {
     if (raw.kind !== 'fresh' || raw.transferOrigins || raw.defaultBranch && raw.defaultBranch !== 'main' || raw.oldRepo.toLowerCase() === raw.newRepo.toLowerCase()) {
@@ -539,7 +539,7 @@ export function toCutoverPlan({ manifest, oldVariables = null, skillSha = null, 
         `git -C ~/mivo-prereview/repos/mivo remote set-url origin https://github.com/${newRepo}.git`]),
     '```',
     '',
-    `3. App 分流白名单:~/mivo-gh-router/{praisebuild,praisetriage,praisewatch}/config.json 的 repos 加 ${newRepo}(换组织还要换 installationId);~/mivo-prereview/praise-qa-gh.sh 同理。`,
+    `3. App 分流白名单:~/mivo-gh-router/{praisebuild,praisetriage,praisewatch}/config.json 的 repos 加 ${newRepo}(换组织还要换 installationId)。`,
     `4. 巡检脚本 ~/mivo-prereview/monitor/scripts/schedule-checks/ 里的旧仓名(预检列出了文件和行)。`,
     `5. issue 评估 runtime-primary.json / runtime-fallback.json 的 repoAllowlist、codeRepoMap 加新仓。`,
     '6. 装新实例,先 dry-run(实例名保持 mivo:心跳、主备 key 状态、换版本锁都只认这个名字):',

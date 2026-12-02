@@ -18,12 +18,14 @@ const standalone = project + '/_ops/mivo-canvas-plugin';
 const issueAgentCode = project + '/_ops/issue-agent-code/xindong__mivo-canvas-plugin';
 const unrelatedCode = project + '/_ops/issue-agent-code/xindong__mivo-canvas';
 const productRulesRepo = 'Library/Application Support/Cindy/owners/df571e02df2913aaa537/bots/bot_1793900094540_m0fggd/workspace/product-rules-check';
-const rehearsalIds = { praisebuild: 701, praisetriage: 702, praisewatch: 703, 'praise-qa': 704 };
+const rehearsalIds = { praisebuild: 701, praisetriage: 702, praisewatch: 703 };
 const untouched = '.config/unrelated.json';
 const appDirs = ['praisebuild', 'praisetriage', 'praisewatch'].map((name) => 'mivo-gh-router/' + name + '/config.json');
 const issueRuntimes = ['runtime-primary', 'runtime-fallback'].map((name) => project + '/history/loops/issue-agent/' + name + '.json');
 const monitor = 'mivo-prereview/monitor/scripts/schedule-checks/mivo.mjs';
 const qa = 'mivo-prereview/praise-qa-gh.sh';
+const qaQueue = 'mivo-prereview/check-queue.sh';
+const qaQueueOriginal = 'owner/old\n';
 const life = project + '/_ops/lifeline-v3/config.json';
 const watch = project + '/_ops/mivo-watcher/config/profile.json';
 const policy = 'praise-merge-runtime/config/policy.json';
@@ -136,6 +138,7 @@ function fixture(t, { kind = 'fresh' } = {}) {
   for (const app of appDirs) write(app, '{\r\n  "repos": [\r\n    "other/repo",\r\n    "owner/old"\r\n  ],\r\n  "installationId": 81,\r\n  "keep": "owner/old"\r\n}\r\n');
   for (const runtime of issueRuntimes) write(runtime, '{"repoAllowlist":["owner/old","other/repo"],"codeRepoMap":{"owner/old":{"path":"/work/owner__old"}},"keep":"owner/old"}\n');
   write(qa, qaOriginal);
+  write(qaQueue, qaQueueOriginal);
   write(monitor, 'const REPO = "owner/old";\nconst query = \'repository(owner:"owner",name:"old")\';\n');
   write(life, '{ "repo"   : "owner/old", "reason": "owner/old" }\n');
   write(watch, '{ "targetRepo" : "owner/old" }\n');
@@ -183,26 +186,15 @@ test('Mini 演示只读；fresh 限定字段、跳过脏树，回滚还原归档
   assert.match(live.stdout, /product-rules-check.*工作树有未提交改动，跳过/);
   assert.match(live.stdout, /主检出仅生产执行/);
   assert.match(live.stdout, /App installationId praisebuild.*替身，未实测/);
-  assert.match(live.stdout, /App installationId praise-qa.*替身，未实测/);
+  assert.doesNotMatch(live.stdout, /App installationId praise-qa/);
   assert.match(live.stdout, /换仓只读预检/);
   for (const app of appDirs) assert.equal(fixtureData.read(app),
     '{\r\n  "repos": [\r\n    "other/repo",\r\n    "owner/old",\r\n    "owner/new"\r\n  ],\r\n  "installationId": ' +
     rehearsalIds[app.split('/')[1]] + ',\r\n  "keep": "owner/old"\r\n}\r\n');
   for (const runtime of issueRuntimes) assert.equal(fixtureData.read(runtime),
     '{"repoAllowlist":["owner/new","other/repo"],"codeRepoMap":{"owner/new":{"path":"/work/owner__old"}},"keep":"owner/old"}\n');
-  assert.equal(fixtureData.read(qa), [
-    '# Installations: owner/old -> 123, owner/new -> 704, owner/* -> 888; other repos -> the gh login.',
-    'PQA_APP_ID="${PRAISE_QA_APP_ID:-104}"',
-    'PQA_KEY="${PRAISE_QA_KEY:-$HOME/.config/test-apps/104.pem}"',
-    'pqa_installation() {',
-    '  case "$1" in',
-    '    owner/new) echo 704 ;;',
-    '    owner/old) echo 123 ;;',
-    '    owner/?*) echo 888 ;;',
-    '  esac',
-    '}',
-    '',
-  ].join('\n'));
+  assert.equal(fixtureData.read(qa), qaOriginal);
+  assert.equal(fixtureData.read(qaQueue), qaQueueOriginal);
   assert.equal(fixtureData.read(monitor), 'const REPO = "owner/new";\nconst query = \'repository(owner:"owner",name:"new")\';\n');
   assert.equal(fixtureData.read(life), '{ "repo"   : "owner/new", "reason": "owner/old" }\n');
   assert.equal(fixtureData.read(watch), '{ "targetRepo" : "owner/new" }\n');
@@ -288,42 +280,43 @@ test('生产不接受替身 installationId，即使清单标记 rehearsal', (t) 
   assert.equal(notRehearsal.status, 3);
   assert.match(notRehearsal.stderr, /rehearsalInstallationIds 仅允许用于 rehearsal/);
   config.rehearsal = true;
-  config.rehearsalInstallationIds['praise-qa'] = config.rehearsalInstallationIds.praisebuild;
+  config.rehearsalInstallationIds.praisewatch = config.rehearsalInstallationIds.praisebuild;
   fs.writeFileSync(fixtureData.manifest, JSON.stringify(config));
-  assert.match(fixtureData.apply('--yes').stderr, /须提供四个 App 各自不同/);
+  assert.match(fixtureData.apply('--yes').stderr, /须为 praisebuild、praisetriage、praisewatch 提供各自不同/);
 });
 
-test('同组织仍使用四个 App 各自的签名，Praise QA 返回 404 则首次写入前停止', (t) => {
+test('同组织仍使用迁移路由各自的签名，不查询 Praise QA；PraiseWatch 返回 404 时首次写入前停止', (t) => {
   const data = fixture(t);
   const manifestData = JSON.parse(fs.readFileSync(data.manifest, 'utf8'));
   delete manifestData.rehearsalInstallationIds;
   fs.writeFileSync(data.manifest, JSON.stringify(manifestData));
   const keys = {};
-  [...appDirs, qa].forEach((name, index) => {
+  appDirs.forEach((name, index) => {
     const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 1024,
       privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
     const appId = 101 + index;
     const keyPath = '.config/test-apps/' + appId + '.pem';
     data.write(keyPath, privateKey);
-    if (name !== qa) data.write(name, JSON.stringify({ ...JSON.parse(data.read(name)), appId, keyPath }));
+    data.write(name, JSON.stringify({ ...JSON.parse(data.read(name)), appId, keyPath }));
     keys[appId] = publicKey;
   });
   fs.writeFileSync(data.env.CUTOVER_TEST_KEYS, JSON.stringify(keys));
-  data.env.CUTOVER_TEST_FAIL_APP = '104';
+  data.env.CUTOVER_TEST_FAIL_APP = '103';
   const before = tree(data.home);
   const result = data.apply('--yes');
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /Praise QA App installationId 查不到.*HTTP 404/);
+  assert.match(result.stderr, /praisewatch App installationId 查不到.*HTTP 404/);
   assert.doesNotMatch(result.stdout + result.stderr, /PRIVATE KEY|eyJ/);
-  assert.equal(fs.readFileSync(data.env.CUTOVER_TEST_READS, 'utf8'), '101\n102\n103\n104\n');
+  assert.equal(fs.readFileSync(data.env.CUTOVER_TEST_READS, 'utf8'), '101\n102\n103\n');
   assert.equal(fs.existsSync(data.env.TEST_INSTALL_LOG), false);
   assert.equal(fs.existsSync(data.home + '/mivo-prereview/cutover-backup'), false);
   assert.deepEqual(tree(data.home), before);
   delete data.env.CUTOVER_TEST_FAIL_APP;
   const success = data.apply('--yes');
   assert.equal(success.status, 0, success.stderr);
-  assert.match(data.read(qa), /# Installations: owner\/old -> 123, owner\/new -> 10104/);
-  assert.match(data.read(qa), /owner\/new\) echo 10104 ;;\n    owner\/old\) echo 123 ;;/);
+  assert.equal(data.read(qa), qaOriginal);
+  assert.equal(data.read(qaQueue), qaQueueOriginal);
+  assert.equal(fs.readFileSync(data.env.CUTOVER_TEST_READS, 'utf8'), '101\n102\n103\n101\n102\n103\n');
   const repeat = data.apply('--yes');
   assert.equal(repeat.status, 0, repeat.stderr);
   assert.match(repeat.stdout, /0 步写入/);

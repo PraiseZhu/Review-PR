@@ -1,6 +1,12 @@
 export function toCutoverInventory() {
   return {
     "snapshot": "2026-12-02",
+    "devinExclusion": {
+      "disposition": "不迁移",
+      "reason": "用户 2026-12-02 决定 Devin 一律不迁移；验收机定时、Devin QA 自动化及任何在 Devin 上运行的任务保持原样。",
+      "coverage": "已核对 8 台可读设备的任务名、执行引擎、工作目录、入口及相关提示词。未见单列的 Devin 验收/QA 定时；不代表 Devin 侧或离线 Cindy Linux 没有任务。",
+      "exception": "Vigil prio-sync 的 repo-class.json 虽在 acceptance/tools/.prio/ 下，但不属于 Devin，仍登记新仓。"
+    },
     "devices": {
       "M4 PRO": 50,
       "M1 MAX": 17,
@@ -13,6 +19,24 @@ export function toCutoverInventory() {
       "Cindy Linux": "离线，迁移前由主控补查；不能当作无任务"
     },
     "tasks": [
+      {
+        "device": "M1 MAX",
+        "id": "3a0e3175-7fc5-43b3-92a6-54ac83b2f141",
+        "task": "Devin 每日更新、汉化与分发（Devin 汉化管家）",
+        "original": "你是 M1 Max 上的「Devin 汉化管家」。只有本伙伴这一条定时，每天北京时间 05:00 检查一次。",
+        "next": "你是 M1 Max 上的「Devin 汉化管家」。只有本伙伴这一条定时，每天北京时间 05:00 检查一次。",
+        "disposition": "不迁移",
+        "reason": "用户 2026-12-02 决定 Devin 一律不迁移。"
+      },
+      {
+        "device": "M4 PRO",
+        "id": "26c55155-ce7f-400a-a7c1-30c7a157fbc9",
+        "task": "Magpie 值守与 Devin 新模型",
+        "original": "Magpie 网关值守。前置检查已发现异常或有新 Devin 模型，细节在 ~/Backups/bwh-vps/state/magpie-check.json",
+        "next": "Magpie 网关值守。前置检查已发现异常或有新 Devin 模型，细节在 ~/Backups/bwh-vps/state/magpie-check.json",
+        "disposition": "不迁移",
+        "reason": "用户 2026-12-02 决定 Devin 一律不迁移。"
+      },
       {
         "device": "M4 PRO",
         "id": "358da9b8-1616-48a2-bc2a-4f93ed3c5336",
@@ -371,7 +395,14 @@ export function toCutoverInventory() {
       {
         "name": "验收机",
         "path": "~/mivo-prereview/{praise-qa-gh.sh,check-queue.sh}",
-        "disposition": "不迁移"
+        "disposition": "不迁移",
+        "reason": "用户 2026-12-02 决定 Devin 和其验收机不迁移；两文件原样保留，不查询 Praise QA 的新仓安装。"
+      },
+      {
+        "name": "Vigil prio-sync",
+        "path": "~/acceptance/tools/.prio/repo-class.json（可用 prioRepoClassFile 指定实际路径）",
+        "disposition": "改",
+        "reason": "任务看板优先级同步不属于 Devin，新仓沿用老仓分类。"
       },
       {
         "name": "Mivo watcher / PraiseWatch / PraiseTriage",

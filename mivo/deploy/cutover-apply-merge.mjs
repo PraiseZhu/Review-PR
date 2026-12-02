@@ -9,6 +9,7 @@ import { checkSecrets, checkTeamRules, executeMergeGitHub, fromList, mergeApprov
 import { executeMini, prepareMiniStep, readMergeMini, toLiveMiniStep } from './cutover-apply-mini.mjs';
 import { batchReady, onlineRunnerSeats, toRunnerBatch, toRunnerStep, waitForSeats } from './cutover-apply-server.mjs';
 import { toCutoverInventory } from './cutover-apply-cindy.mjs';
+import { verifyPraiseBuildRoutes } from './cutover-apply-praisebuild.mjs';
 
 const gh = (endpoint) => request({ method: 'GET', endpoint });
 const policyRepo = 'repos/PraiseZhu/praise-merge';
@@ -44,18 +45,27 @@ function getInstallation(repo, name) {
   return id;
 }
 
+export function checkMergeIntakePolicy(policy) {
+  if (!policy) throw new Error('合并伙伴新仓策略模板缺失');
+  const intake = policy.auto_intake;
+  if (intake?.label !== readyLabel) throw new Error('合并伙伴的新仓接单标签未对齐 ' + readyLabel);
+  if (!Array.isArray(intake.label_actors) || intake.label_actors.length !== 1 || intake.label_actors[0] !== 'praisebuild[bot]') {
+    throw new Error('合并伙伴的新仓接单标签写入者必须仅为 praisebuild[bot]');
+  }
+  if (policy.mivo_require_non_admin_approval !== true) throw new Error('合并伙伴的新仓策略未启用区分 admin 与非 admin 的批准门');
+}
+
 function readMiniDependencies(manifest) {
   const pulls = manifest.rehearsal ? [] : [61, 62].map((number) => {
     const pr = gh(policyRepo + '/pulls/' + number);
     if (!pr.merged || !shaPattern.test(pr.merge_commit_sha ?? '')) throw new Error('合并伙伴 #' + number + ' 未合入；Mini 不可迁移');
     return pr.merge_commit_sha;
   });
-  const ref = manifest.rehearsal ? '89779ee282fd' : pulls[0];
+  const rehearsalRef = 'ac0d30816132f1eaf354904d2fb34ef900e1a02b';
   return { readMergePolicy: (deployed) => {
-    const raw = gh(policyRepo + '/contents/config/policy.example.json?ref=' + (manifest.rehearsal ? ref : deployed));
+    const raw = gh(policyRepo + '/contents/config/policy.example.json?ref=' + (manifest.rehearsal ? rehearsalRef : deployed));
     const policy = JSON.parse(Buffer.from(raw.content, 'base64').toString('utf8')).repos['xindong/cindy-mivo-plugin'];
-    if (!policy) throw new Error('合并伙伴新仓策略模板缺失');
-    if (!manifest.rehearsal && policy.auto_intake?.label !== readyLabel) throw new Error('合并伙伴的新仓接单标签未对齐 ' + readyLabel);
+    checkMergeIntakePolicy(policy);
     return policy;
   }, verifyMergeVersion: (deployed) => pulls.every((sha) => sha === deployed || gh(policyRepo + '/compare/' + sha + '...' + deployed)?.status === 'ahead') };
 }
@@ -224,7 +234,9 @@ export async function applyMerge({ manifest, segment, mini, yes }) {
       const started = Date.now();
       await append('mini', miniSteps);
       if (!all) return;
+      if (!manifest.rehearsal) verifyPraiseBuildRoutes({ home: mini.home, manifest });
       await waitForSelfTest({ manifest, home: mini.home, skillSha, head, started });
+      if (!manifest.rehearsal) verifyPraiseBuildRoutes({ home: mini.home, manifest });
       await append('github', [toLiveReviewStep(manifest, readGitHubState(manifest))]);
       await append('mini', [toLiveMiniStep(mini.home)]);
       await append('github', shutdown);
