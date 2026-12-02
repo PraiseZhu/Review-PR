@@ -387,7 +387,8 @@ export async function runRouter({
   })
   // 白名单命中，但这一类写权限没在 writePermissions 里开 → 当作没命中，走 PraiseZhu。
   if (decision.route === APP_WRITE && config.writePermissions[decision.category] !== 'write') {
-    decision = { ...decision, route: USER, reason: 'write_category_disabled' }
+    decision = { route: USER, reason: 'write_category_disabled', cmd: decision.cmd,
+      ...(decision.appOnly ? { appOnly: true, category: decision.category } : {}) }
   }
   const stopAppOnly = (reason, category) => {
     stderr.write(`gh-app-router: PraiseBuild 操作已停止（${reason}），没有改用 PraiseZhu\n`)
