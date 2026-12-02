@@ -39,8 +39,48 @@ export function toManifest(text) {
     throw new Error('rehearsalInstallationIds 仅允许用于 rehearsal，须提供四个 App 各自不同的正整数 ID');
   }
   if (Object.hasOwn(raw, 'transferOrigins') && typeof raw.transferOrigins !== 'boolean') throw bad('transferOrigins', '须是布尔值');
+  const rulesMode = raw.rulesMode ?? 'copy';
+  if (!['copy', 'merge'].includes(rulesMode)) throw bad('rulesMode', '须是 copy 或 merge');
+  const merge = {};
+  if (rulesMode === 'merge') {
+    if (raw.kind !== 'fresh' || raw.transferOrigins || raw.defaultBranch && raw.defaultBranch !== 'main' || raw.oldRepo.toLowerCase() === raw.newRepo.toLowerCase()) {
+      throw new Error('merge 只支持不同仓的 fresh 切换到 main，不允许迁移现有 checkout 的 origin');
+    }
+    if (!raw.rehearsal && (raw.oldRepo !== 'xindong/mivo-canvas-plugin' || raw.newRepo !== 'xindong/cindy-mivo-plugin')) {
+      throw new Error('merge 的生产目标仅限本次 Mivo 换仓');
+    }
+    for (const field of ['reviewPr', 'slackPr', 'selfTestPr']) {
+      if (!Number.isSafeInteger(raw[field]) || raw[field] < 1) throw bad(field, '须为正整数 PR 号');
+      merge[field] = raw[field];
+    }
+    if (new Set(Object.values(merge)).size !== 3) throw new Error('审查链路、Slack、自测必须使用三个不同的 PR');
+    if (raw.migrationStart != null && (typeof raw.migrationStart !== 'string' ||
+        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(raw.migrationStart) ||
+        !Number.isFinite(Date.parse(raw.migrationStart)))) throw bad('migrationStart', '须是 UTC ISO 时间');
+    merge.migrationStart = raw.migrationStart ?? null;
+    if (raw.mergeRules != null && (!Array.isArray(raw.mergeRules) || raw.mergeRules.length !== 2 ||
+        raw.mergeRules.some((rule) => !rule || typeof rule !== 'object' || Array.isArray(rule)))) throw bad('mergeRules', '须为核准的 A/B 两套规则');
+    merge.mergeRules = raw.mergeRules ?? null;
+    const prioFile = raw.prioRepoClassFile ?? 'acceptance/tools/.prio/repo-class.json';
+    if (typeof prioFile !== 'string' || !/^(?:[A-Za-z0-9._ -]+\/)+repo-class\.json$/.test(prioFile) ||
+        prioFile.split('/').some((part) => part === '.' || part === '..')) throw bad('prioRepoClassFile', '须为相对 HOME 的 repo-class.json 路径');
+    merge.prioRepoClassFile = prioFile;
+    const runner = raw.server;
+    if (!runner || !Number.isSafeInteger(runner.issue) || runner.issue < 1 ||
+        !Number.isSafeInteger(runner.firstBatch) || !Number.isSafeInteger(runner.seats) ||
+        runner.firstBatch < 1 || runner.firstBatch >= runner.seats || runner.seats > 99 ||
+        !Number.isSafeInteger(runner.timeoutSeconds) || runner.timeoutSeconds < 1 || runner.timeoutSeconds > 86_400) {
+      throw bad('server', '须含 issue、firstBatch、seats、timeoutSeconds，且 1 ≤ firstBatch < seats ≤ 99');
+    }
+    if (!raw.rehearsal && (merge.reviewPr !== 23 || merge.slackPr !== 26 || runner.issue !== 24 ||
+        runner.firstBatch !== 5 || runner.seats !== 40 || runnerLabel !== 'mivo-review')) {
+      throw new Error('生产换仓须使用约定的 #23、#26、#24、5+35 个 mivo-review 座位');
+    }
+    merge.server = { issue: runner.issue, firstBatch: runner.firstBatch, seats: runner.seats, timeoutSeconds: runner.timeoutSeconds };
+  }
   return { version: 1, oldRepo: raw.oldRepo, newRepo: raw.newRepo, kind: raw.kind,
     oldBranch: branch('oldBranch'), defaultBranch: branch('defaultBranch'), runnerLabel,
+    ...(rulesMode === 'merge' ? { rulesMode, ...merge } : {}),
     ...(raw.rehearsal ? { rehearsal: true } : {}), ...(fixtureIds ? { rehearsalInstallationIds: fixtureIds } : {}),
     ...(raw.transferOrigins ? { transferOrigins: true } : {}) };
 }

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { localPath } from './cutover-apply.mjs';
 import { toJsonEditor } from './cutover-apply-json.mjs';
 import { request } from './cutover-apply-github.mjs';
-import { toStep } from './cutover-lib.mjs';
+import { toCanonicalJson, toStep } from './cutover-lib.mjs';
 import { MINI_CONFIG_REL, SKILL_ROOT } from '../lib/common.mjs';
 
 const root = 'mivo-prereview';
@@ -13,6 +13,7 @@ const project = 'AI-Agent/Claude/projects/Project Mivo Canvas-Plugin';
 const mirror = root + '/repos/mivo';
 const state = root + '/state/mivo';
 const skill = root + '/skill';
+export const miniPlist = 'Library/LaunchAgents/com.mivo.prereview.mivo.plist';
 const routers = ['praisebuild', 'praisetriage', 'praisewatch'];
 const productRules = 'Library/Application Support/Cindy/owners/df571e02df2913aaa537/bots/bot_1793900094540_m0fggd/workspace/product-rules-check';
 const independentOps = project + '/_ops/mivo-canvas-plugin';
@@ -87,6 +88,154 @@ function toInstallerArgs({ sha, target, workflowRepo, mode, ref, substitute }) {
 
 function scriptStep(file, previous, next, oldRepo, newRepo) {
   return toStep('文件', file, oldRepo, newRepo, previous === next ? null : { type: 'file', file, previous, next });
+}
+
+function requiredReplace(source, pattern, replacement, file) {
+  if ([...source.matchAll(new RegExp(pattern.source, pattern.flags.replaceAll('g', '') + 'g'))].length !== 1) {
+    throw new Error(file + ' 的目标不是唯一已知形式，不自动改写');
+  }
+  return source.replace(pattern, replacement);
+}
+
+export function toMonitorScript(source, oldRepo) {
+  if (source.includes('const [cutoverOwner, cutoverName] = REPO.split')) return source;
+  const [owner, name] = oldRepo.split('/');
+  const config = "const REPO = JSON.parse(readFileSync(join(homedir(), 'mivo-prereview/config/mivo.json'), 'utf8')).workflowRepo;\n" +
+    "if (typeof REPO !== 'string' || !/^[A-Za-z0-9-]+\\/[A-Za-z0-9._-]+$/.test(REPO)) throw new Error('workflowRepo 无效');\n" +
+    "const [cutoverOwner, cutoverName] = REPO.split('/');";
+  if (!source.includes("const REPO = '" + oldRepo + "';") || !source.includes('repository(owner:"' + owner + '",name:"' + name + '")')) {
+    throw new Error('mivo.mjs 仓库入口已变化，须人工核对');
+  }
+  return source.replace("const REPO = '" + oldRepo + "';", config)
+    .replace('repository(owner:"' + owner + '",name:"' + name + '")', "repository(owner:' + JSON.stringify(cutoverOwner) + ',name:' + JSON.stringify(cutoverName) + ')");
+}
+
+export function toSweeperScript(source, oldRepo, newRepo) {
+  if (source.includes('function sourceRepo(worktree)')) return source;
+  const match = /^function prState\(n\) \{/m;
+  const resolver = [
+    'function sourceRepo(worktree) {',
+    '  try {',
+    '    const origin = sh("git", ["-C", worktree, "config", "--get-all", "remote.origin.url"]).trim();',
+    '    const slug = /^(?:https:\\/\\/github\\.com\\/|git@github\\.com:|ssh:\\/\\/git@github\\.com\\/)([\\w.-]+\\/[\\w.-]+)$/.exec(origin)?.[1]?.replace(/\\.git$/, "");',
+    '    return ' + JSON.stringify([oldRepo, newRepo]) + '.includes(slug) ? slug : null;',
+    '  } catch { return null; }',
+    '}',
+    'function prState(n, worktree) {',
+    '  const repo = sourceRepo(worktree);',
+    '  if (!repo) return { state: "UNKNOWN" };',
+  ].join('\n');
+  let next = requiredReplace(source, match, resolver, 'watch-cleanup.mjs');
+  next = requiredReplace(next, /"--repo", REPO, "--json", "state,mergedAt"/, '"--repo", repo, "--json", "state,mergedAt"', 'watch-cleanup.mjs');
+  for (const [anchor, worktree] of [[/const branch = \x60watch\/pr-\$\{n\}\x60;\r?\n    const st = prState\(n\);/, 'wt'],
+    [/const dir = join\(LEGACY_DIR, name\);\r?\n    const st = prState\(n\);/, 'dir'],
+    [/const n = m\[1\];\r?\n    const st = prState\(n\);/, 'join(base, name)']]) {
+    next = requiredReplace(next, anchor, (text) => text.replace('prState(n)', 'prState(n, ' + worktree + ')'), 'watch-cleanup.mjs');
+  }
+  next = next.replace(/\bprState\(n\)/g, 'prState(n, join(WATCH_DIR, "pr-" + n))');
+  return next;
+}
+
+export function readMergeMini(manifest, options, { skillSha, verifyMergeVersion, praiseBuildId, readMergePolicy }) {
+  const { home, installer, isolated } = options;
+  const { oldRepo, newRepo, defaultBranch } = manifest;
+  if (manifest.rehearsal !== true && isolated) throw new Error('生产换仓不允许用隔离 HOME');
+  const steps = [];
+  const edit = (file, transform) => {
+    const previous = fileDigest(localPath(home, file));
+    steps.push(scriptStep(file, previous, transform(previous), oldRepo, newRepo));
+  };
+  const editJson = (file, transform) => edit(file, (text) => {
+    const json = JSON.parse(text);
+    const before = JSON.stringify(json);
+    transform(json);
+    return before === JSON.stringify(json) ? text : JSON.stringify(json, null, 2) + '\n';
+  });
+  const addRepo = (values, name) => {
+    if (!Array.isArray(values) || !values.includes(oldRepo)) throw new Error(name + ' 未包含旧仓');
+    if (!values.includes(newRepo)) values.push(newRepo);
+  };
+  editJson('mivo-gh-router/praisebuild/config.json', (router) => {
+    if (router.routes?.writes !== true && typeof router.routes?.writes !== 'object') throw new Error('PraiseBuild 写入路由未启用');
+    const id = praiseBuildId ?? manifest.rehearsalInstallationIds?.praisebuild;
+    if (!Number.isSafeInteger(id) || router.installationId !== id) throw new Error('PraiseBuild 新仓不在现行 installation 下；不改旧仓路由');
+    addRepo(router.repos, 'PraiseBuild repos');
+  });
+  const deployed = fileDigest(localPath(home, 'praise-merge-runtime/VERSION')).trim();
+  if (!shaRE.test(deployed) || !verifyMergeVersion(deployed)) throw new Error('Mini 合并伙伴未部署含 #52/#61 的版本：' + deployed.slice(0, 40));
+  const mergePolicy = readMergePolicy(deployed);
+  editJson('praise-merge-runtime/config/policy.json', (policy) => {
+    if (!policy.repos?.[oldRepo] || !mergePolicy) throw new Error('合并伙伴缺老仓策略或新仓官方模板');
+    if (policy.repos[newRepo] && toCanonicalJson(policy.repos[newRepo]) !== toCanonicalJson(mergePolicy)) throw new Error('合并伙伴已存在不同的新仓策略');
+    policy.repos[newRepo] = mergePolicy;
+  });
+  editJson('.config/pr-steward/profile.json', (profile) => {
+    addRepo(profile.repos, 'PR 总管 repos');
+    addRepo(profile.botScopes, 'PR 总管 botScopes');
+  });
+  const prioFile = manifest.prioRepoClassFile;
+  editJson(prioFile, (classes) => {
+    if (!classes || typeof classes !== 'object' || Array.isArray(classes)) throw new Error('Vigil 仓分类表格式不符');
+    const keys = ['mivo', 'idle', Object.hasOwn(classes, 'daily-tool') ? 'daily-tool' : 'dailyTool'];
+    const hits = (repo) => keys.filter((key) => classes[key]?.some((entry) => typeof entry === 'string' && entry.toLowerCase() === repo.toLowerCase()));
+    if (keys.some((key) => classes[key] !== undefined && !Array.isArray(classes[key])) ||
+        classes.exclude !== undefined && !Array.isArray(classes.exclude)) throw new Error('Vigil 仓分类表格式不符');
+    if (classes.exclude?.some((name) => [oldRepo, newRepo].includes(String(name).toLowerCase()))) throw new Error('Vigil 仓分类已排除迁移相关仓，须人工核对');
+    const before = hits(oldRepo);
+    const after = hits(newRepo);
+    if (before.length !== 1 || after.length > 1 || after.length && before[0] !== after[0]) {
+      throw new Error('Vigil 老仓未唯一分类或新仓已有不同分类，不覆盖');
+    }
+    if (!after.length) classes[before[0]].push(newRepo);
+  });
+  const checks = root + '/monitor/scripts/schedule-checks/';
+  edit(checks + 'mivo.mjs', (text) => toMonitorScript(text, oldRepo));
+  for (const [file, needle] of [[checks + 'mivo-2.mjs', 'auto-update.mjs'], [checks + 'autofix-followup.mjs', 'AUTOFIX_LEDGER'],
+    [root + '/monitor/scripts/praisebuild-write/pb.mjs', 'Review-PR']]) {
+    const source = fileDigest(localPath(home, file));
+    if (!source.includes(needle) || source.includes(oldRepo)) throw new Error(file + ' 的转发/限定范围需要人工核对');
+    steps.push(toStep('核对', file, null, null, null, null, '保留：不硬编码 Mivo 目标仓'));
+  }
+  const botsRoot = 'Library/Application Support/CindyGlobal/owners';
+  const candidates = fs.readdirSync(localPath(home, botsRoot)).filter((owner) => /^[a-z0-9_-]+$/i.test(owner)).map((owner) =>
+    botsRoot + '/' + owner + '/bots/bot_1792783177411_ze41n4/workspace/scripts/watch-cleanup.mjs').filter((file) =>
+    fs.existsSync(localPath(home, file, { missing: true })));
+  if (candidates.length !== 1) throw new Error('扫地僧 watch-cleanup.mjs 找不到或有多份；不改');
+  edit(candidates[0], (text) => toSweeperScript(text, oldRepo, newRepo));
+
+  const config = JSON.parse(fileDigest(localPath(home, MINI_CONFIG_REL)));
+  const pending = config.targetRepo !== newRepo || config.workflowRepo !== newRepo;
+  if (!['dry-run', 'live'].includes(config.mode) || config.workflowRef !== (pending ? manifest.oldBranch : defaultBranch) ||
+      pending && (config.targetRepo !== oldRepo || config.workflowRepo !== oldRepo)) throw new Error('Mini 实例不是已知的新/老仓状态');
+  const checkout = ensureRepo(home, skill);
+  const oldSha = git(checkout, 'rev-parse', 'HEAD');
+  if (!shaRE.test(oldSha) || git(checkout, 'status', '--porcelain') || !shaRE.test(skillSha)) throw new Error('Mini skill 不干净或 SHA 无法核对');
+  verifyOrigin(ensureRepo(home, mirror), pending ? oldRepo : newRepo);
+  if (pending) {
+    ensureCleanMirror(ensureRepo(home, mirror));
+    const plist = localPath(home, miniPlist);
+    if (!installer) checkLaunchdIdle();
+    const suffix = '.' + oldRepo.replace('/', '__') + '-' + new Date().toISOString().slice(0, 10).replaceAll('-', '');
+    for (const from of [state, mirror]) {
+      localPath(home, from);
+      const to = from + suffix;
+      if (fs.existsSync(localPath(home, to, { missing: true }))) throw new Error('已有实例归档：' + to);
+      steps.push(toStep('归档', from, from, to, { type: 'archive', from, to }, { type: 'archive', from, to }));
+    }
+    steps.unshift(toStep('暂停前置审查', miniPlist, 'loaded', 'stopped', { type: 'launchd-stop', substitute: Boolean(installer) },
+      { type: 'launchd-start', substitute: Boolean(installer) }));
+    steps.push(toStep('重装实例', MINI_CONFIG_REL, oldRepo, newRepo,
+      { type: 'installer', sha: skillSha, target: newRepo, workflowRepo: newRepo, mode: 'dry-run', ref: defaultBranch,
+        substitute: Boolean(installer), scoped: true, plist: fs.readFileSync(plist, 'utf8') },
+      { type: 'instance-backup', oldSha, substitute: Boolean(installer) }));
+  }
+  return steps;
+}
+
+export function toLiveMiniStep(home) {
+  const previous = fileDigest(localPath(home, MINI_CONFIG_REL));
+  const config = JSON.parse(previous);
+  return scriptStep(MINI_CONFIG_REL, previous, config.mode === 'live' ? previous : JSON.stringify({ ...config, mode: 'live' }, null, 2) + '\n', config.mode, 'live');
 }
 
 function toQaRoutes(script, oldRepo, newRepo, installationId) {
@@ -254,6 +403,15 @@ function ensureCleanMirror(directory) {
   if (git(directory, 'status', '--porcelain')) throw new Error(mirror + ' 有未提交改动，不能继续切换或重装实例');
 }
 
+function checkLaunchdIdle() {
+  const service = 'gui/' + process.getuid() + '/com.mivo.prereview.mivo';
+  const status = run('launchctl', ['print', service]);
+  if (!/^\s*state = (?:not running|spawn scheduled)\s*$/m.test(status) || /^\s*pid = \d+\s*$/m.test(status)) {
+    throw new Error('老仓前置审查还在运行；等待空闲再继续');
+  }
+  return service;
+}
+
 export function checkMiniRollback(record, home) {
   const affectsMirror = (undo) => undo?.type === 'installer' || undo?.file === mirror + '/.git/config';
   if (record.manifest.kind === 'transfer' &&
@@ -264,6 +422,20 @@ export function checkMiniRollback(record, home) {
 
 export function prepareMiniStep(step, home, directory, index) {
   const op = step.operation;
+  if (op.type === 'installer' && op.scoped) {
+    if (fileDigest(localPath(home, miniPlist)) !== op.plist) throw new Error('LaunchAgent 已在预检后改变');
+    const files = [MINI_CONFIG_REL, miniPlist].map((file, part) => {
+      const source = localPath(home, file);
+      const backup = 'instance-' + index + '-' + part;
+      fs.writeFileSync(path.join(directory, backup), fs.readFileSync(source), { mode: 0o600, flag: 'wx' });
+      return { type: 'file', file, backup, mode: fs.statSync(source).mode & 0o777 };
+    });
+    const checkout = ensureRepo(home, skill);
+    let branch;
+    try { branch = git(checkout, 'symbolic-ref', '--short', 'HEAD'); } catch { branch = null; }
+    if (git(checkout, 'rev-parse', 'HEAD') !== step.undo.oldSha || git(checkout, 'status', '--porcelain')) throw new Error('Mini skill 已变化');
+    return { ...step.undo, branch, files };
+  }
   if (op.type === 'file' || op.type === 'origin' || op.type === 'installer') {
     const file = op.type === 'file' ? op.file : op.type === 'origin' ? op.repo + '/.git/config' : MINI_CONFIG_REL;
     const source = localPath(home, file);
@@ -291,15 +463,29 @@ export function executeMini(op, { home, installer }) {
     const to = localPath(home, op.to, { missing: true });
     if (fs.existsSync(to)) throw new Error('归档路径已存在：' + op.to);
     fs.renameSync(localPath(home, op.from), to);
+  } else if (op.type === 'launchd-stop' || op.type === 'launchd-start') {
+    if (Boolean(installer) !== op.substitute) throw new Error('必须沿用真实/替身模式');
+    if (!installer) {
+      const service = 'gui/' + process.getuid();
+      if (op.type === 'launchd-stop') run('launchctl', ['bootout', checkLaunchdIdle()]);
+      else run('launchctl', ['bootstrap', service, localPath(home, miniPlist)]);
+    }
   } else if (op.type === 'installer') {
     if (Boolean(installer) !== op.substitute) throw new Error('必须沿用相同的真实/替身安装模式');
     if (!shaRE.test(op.sha)) throw new Error('安装 SHA 非法');
     const script = installer ?? path.join(SKILL_ROOT, 'mivo/prereview/install-mini.sh');
-    run('bash', [script, ...toInstallerArgs(op)], { env: { ...process.env, HOME: home } });
+    const args = toInstallerArgs({ ...op, substitute: op.scoped || op.substitute });
+    const plistFile = op.scoped ? localPath(home, miniPlist) : null;
+    const plistMode = plistFile && fs.statSync(plistFile).mode & 0o777;
+    run('bash', [script, ...args], { env: { ...process.env, HOME: home } });
     const config = JSON.parse(fileDigest(localPath(home, MINI_CONFIG_REL)));
     if (config.targetRepo !== op.target || config.workflowRepo !== op.workflowRepo ||
         config.mode !== op.mode || config.workflowRef !== op.ref) throw new Error('安装后配置的仓名、分支或模式不匹配');
     verifyOrigin(ensureRepo(home, mirror), op.target);
+    if (plistFile && !installer) {
+      atomicWrite(plistFile, op.plist, plistMode);
+      run('launchctl', ['bootstrap', 'gui/' + process.getuid(), plistFile]);
+    }
   } else throw new Error('未知 Mini 执行步骤');
 }
 
@@ -317,6 +503,23 @@ export function undoMini(op, directory, options) {
       fs.renameSync(original, retained);
     }
     fs.renameSync(archived, original);
+  } else if (op.type === 'instance-backup') {
+    if (Boolean(options.installer) !== op.substitute || !shaRE.test(op.oldSha)) throw new Error('实例备份不符');
+    if (!options.installer) {
+      const target = 'gui/' + process.getuid() + '/com.mivo.prereview.mivo';
+      if (spawnSync('launchctl', ['print', target], { stdio: 'ignore' }).status === 0) run('launchctl', ['bootout', target]);
+    }
+    const checkout = ensureRepo(home, skill);
+    if (git(checkout, 'status', '--porcelain')) throw new Error('Mini skill 已有本地改动，不覆盖');
+    if (op.branch && git(checkout, 'rev-parse', '--verify', 'refs/heads/' + op.branch) !== op.oldSha) throw new Error('原 Mini skill 分支已有新提交');
+    if (op.branch) git(checkout, 'switch', '--no-guess', '--', op.branch);
+    else git(checkout, 'switch', '--detach', op.oldSha);
+    for (const file of op.files) {
+      if (![MINI_CONFIG_REL, miniPlist].includes(file.file)) throw new Error('备份不属于前置审查实例');
+      undoMini(file, directory, options);
+    }
+  } else if (op.type === 'launchd-start') {
+    executeMini(op, options);
   } else if (op.type === 'installer') {
     verifyOrigin(ensureRepo(home, mirror), op.target);
     executeMini(op, options);

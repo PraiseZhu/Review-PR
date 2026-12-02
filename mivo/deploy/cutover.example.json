@@ -1,12 +1,18 @@
 {
-  "_comment": "换仓切换清单示例(cutover.mjs --manifest)。拿到新仓地址后复制一份改 newRepo/kind/defaultBranch;kind:transfer=GitHub 转移(PR、issue 编号保留),fresh=新建仓(编号从 1 开始,Mini 旧状态要归档)。runnerLabel 是新仓 runner 的标签,也是新仓变量 MIVO_REVIEW_RUNNER_LABEL 的期望值。",
+  "_comment": "复制到工作树的 _tmp/ 再填写：selfTestPr 的 0 是未填写占位，不通过校验；migrationStart 迁移当天填 UTC 时间。该清单只能切换本次 Mivo 新仓。",
   "version": 1,
   "oldRepo": "xindong/mivo-canvas-plugin",
   "oldBranch": "main",
-  "newRepo": "OWNER/NEW-REPO",
-  "kind": "transfer",
+  "newRepo": "xindong/cindy-mivo-plugin",
+  "kind": "fresh",
+  "rulesMode": "merge",
   "defaultBranch": "main",
   "runnerLabel": "mivo-review",
-  "rehearsal": false,
-  "transferOrigins": false
+  "reviewPr": 23,
+  "slackPr": 26,
+  "selfTestPr": 0,
+  "migrationStart": null,
+  "mergeRules": null,
+  "prioRepoClassFile": "acceptance/tools/.prio/repo-class.json",
+  "server": { "issue": 24, "firstBatch": 5, "seats": 40, "timeoutSeconds": 7200 }
 }

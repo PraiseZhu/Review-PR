@@ -20,14 +20,16 @@ import { loadRepoProfile } from '../lib/repo-profile.mjs';
 import { executeGitHub, readGitHubState, toGitHubPlan, undoGitHub } from './cutover-apply-github.mjs';
 import { readJournal, runApply, runRollback } from './cutover-apply.mjs';
 import { checkMiniRollback, executeMini, prepareMiniStep, readMiniState, undoMini } from './cutover-apply-mini.mjs';
+import { applyMerge, previewMerge, showMergePlan } from './cutover-apply-merge.mjs';
+import { toCutoverInventory } from './cutover-apply-cindy.mjs';
 
-const USAGE = `用法:node mivo/deploy/cutover.mjs --manifest <切换清单.json> (--preview | --drift | --plan | --apply <github|mini> [--yes])
-       node mivo/deploy/cutover.mjs --rollback <备份目录> [--home <目录>]
+const USAGE = `用法:node mivo/deploy/cutover.mjs --manifest <切换清单.json> (--preview | --drift | --plan | --apply <github|mini|all> [--yes])
+       node mivo/deploy/cutover.mjs --rollback <备份目录> [--yes] [--home <目录>]
        [--old-git <本地 clone> [--old-ref <ref>]] [--new-git <本地 clone> [--new-ref <ref>]] [--json] [--verbose]
   --preview   只读预检:路径漂移、新仓 GitHub 设置、Mini 本机(在 Mini 上跑才核)
   --drift     只核路径漂移(规则在旧仓命中、新仓一个都不命中就报)
   --plan      打印切换当天的命令清单,不执行
-  --apply     核对并展示 GitHub 或 Mini 执行计划;只有 --yes 才写入
+  --apply     展示或执行 GitHub / Mini / all；生产新仓迁移只允许 --apply all --yes
   --home      Mini 和备份目录的根,缺省 HOME
   --install-mini <替身脚本>  只用于显式 --home 指向的隔离副本
   切换清单格式见 mivo/deploy/cutover.example.json。
@@ -184,7 +186,7 @@ function showPreview(manifest, home, kind = 'preview') {
   return exitCode;
 }
 
-function main() {
+async function main() {
   if (CLI.help) { process.stdout.write(USAGE); return; }
   const actions = ['preview', 'drift', 'plan', 'apply', 'rollback'].filter((flag) => CLI.flags.has(flag) || CLI.values.has(flag));
   const segment = CLI.values.get('apply');
@@ -192,8 +194,8 @@ function main() {
   const problem = CLI.error ?? (actions.length !== 1 ? '--preview、--drift、--plan、--apply、--rollback 要给且只给一个'
     : !rollback && !CLI.values.get('manifest') ? '缺 --manifest'
       : rollback && CLI.values.has('manifest') ? '--rollback 从备份读清单，不接受 --manifest'
-        : segment && !['github', 'mini'].includes(segment) ? '--apply 须是 github 或 mini'
-          : CLI.flags.has('yes') && !segment ? '--yes 只用于 --apply' : null);
+        : segment && !['github', 'mini', 'all'].includes(segment) ? '--apply 须是 github、mini 或 all'
+          : CLI.flags.has('yes') && !segment && !rollback ? '--yes 只用于 --apply 或 --rollback' : null);
   if (problem) { process.stderr.write(`${problem}\n${USAGE}`); process.exitCode = 3; return; }
   let home;
   const requestedHome = CLI.values.get('home') ?? os.homedir();
@@ -214,11 +216,15 @@ function main() {
   const mini = { home, installer, isolated };
   if (rollback) {
     const { directory, record } = readJournal(rollback, home);
-    if (record.segment === 'mini' && CLI.values.has('home') && home !== fs.realpathSync(os.homedir()) && !installer) {
+    if (record.segment === 'merge' && !CLI.flags.has('yes')) {
+      console.log('只读：将倒序回滚 ' + record.completed.length + ' 步；确认后加 --yes。');
+      return;
+    }
+    if ((record.segment === 'mini' || record.segment === 'merge' && (record.completed.some(({ kind }) => kind === 'mini') || record.pending?.kind === 'mini')) && isolated && !installer) {
       throw new Error('隔离回滚必须提供 --install-mini 替身');
     }
     if (record.segment === 'mini') checkMiniRollback(record, home);
-    runRollback({ directory, record, undo: (operation, backup) => record.segment === 'mini'
+    runRollback({ directory, record, undo: (operation, backup, kind) => (kind ?? record.segment) === 'mini'
       ? undoMini(operation, backup, mini) : undoGitHub(operation, record.manifest) });
     return;
   }
@@ -229,6 +235,22 @@ function main() {
     return;
   }
   if (manifest.rehearsalInstallationIds && !isolated) throw new Error('真实 HOME 不允许使用演练 App ID');
+  if (manifest.rulesMode === 'merge') {
+    if (segment) process.exitCode = await applyMerge({ manifest, segment, mini, yes: CLI.flags.has('yes') });
+    else if (actions[0] === 'plan' && CLI.flags.has('json')) console.log(JSON.stringify(toCutoverInventory(), null, 2));
+    else if (actions[0] === 'plan') process.exitCode = showMergePlan(manifest);
+    else if (actions[0] === 'preview') {
+      const items = previewMerge(manifest, mini);
+      if (CLI.flags.has('json')) console.log(JSON.stringify({ manifest, items }, null, 2));
+      else for (const { item, status, detail } of items) console.log(status + ' ' + item + '：' + detail);
+      process.exitCode = items.some(({ status }) => status === 'blocked') ? 1 : 0;
+    } else process.exitCode = showPreview(manifest, home, 'drift');
+    return;
+  }
+  if (segment && CLI.flags.has('yes') && manifest.newRepo.toLowerCase() === 'xindong/cindy-mivo-plugin') {
+    throw new Error('不允许用旧的整仓复制模式写入新 Mivo 仓，须使用 rulesMode=merge');
+  }
+  if (segment === 'all') throw new Error('--apply all 只用于 rulesMode=merge');
   if (segment) {
     if (manifest.oldRepo.toLowerCase() === manifest.newRepo.toLowerCase()) {
       console.error('执行段的新旧仓不能相同');
@@ -263,7 +285,7 @@ function main() {
   process.exitCode = showPreview(manifest, home, actions[0]);
 }
 
-try { main(); } catch (error) {
+try { await main(); } catch (error) {
   console.error('换仓停止：' + error.message);
   process.exitCode = 1;
 }
