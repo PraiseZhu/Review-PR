@@ -2881,6 +2881,34 @@
    ]
   },
   {
+   "id": "lib.fetchGraphqlConnection.1f0f80b43b",
+   "source": {
+    "file": "review-pr/scripts/lib.mjs",
+    "callee": "fetchGraphqlConnection",
+    "sig": "1f0f80b43b",
+    "count": 1
+   },
+   "flows": [
+    "mini",
+    "server"
+   ],
+   "cases": [
+    {
+     "name": "discussion-issue-comments",
+     "argv": [
+      "api",
+      "graphql",
+      "--input",
+      "-"
+     ],
+     "stdin": "{\"query\":\"query($owner:String!,$repo:String!,$num:Int!,$cursor:String){repository(owner:$owner,name:$repo){issue(number:$num){comments(first:100,after:$cursor){totalCount pageInfo{ hasNextPage endCursor } nodes{ body createdAt updatedAt url isMinimized author{ login __typename } }}}}}\",\"variables\":{\"owner\":\"xindong\",\"repo\":\"cindy-mivo-plugin\",\"num\":7}}",
+     "expected": "app",
+     "serverRoute": "app",
+     "legacyServerRoute": "app"
+    }
+   ]
+  },
+  {
    "id": "lib.fetchRestPages.73eb40d4d2",
    "source": {
     "file": "review-pr/scripts/lib.mjs",

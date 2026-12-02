@@ -1065,6 +1065,28 @@ test('清单 case 的路由等于 expected,user 都有去向', () => {
   assert.deepEqual(classifyInventory(inventory, classify, { allowlistOk }), []);
 });
 
+test('新仓确认 issue 的实际分页查询与清单一致，Mini 和服务器均走 App 读取', async () => {
+  const { fetchDiscussionIssueComments } = await import('../../review-pr/scripts/lib.mjs');
+  const entry = inventory.entries.find((item) => item.cases?.some(({ name }) => name === 'discussion-issue-comments'));
+  const sample = entry.cases.find(({ name }) => name === 'discussion-issue-comments');
+  assert.deepEqual(entry.flows, ['mini', 'server']);
+  assert.deepEqual(sample.argv, ['api', 'graphql', '--input', '-']);
+  const { query: sampleQuery, variables: sampleVariables } = JSON.parse(sample.stdin);
+  const normalize = (query) => query.replace(/\s+/g, '');
+  const seen = [];
+  fetchDiscussionIssueComments('xindong/cindy-mivo-plugin', 7, { ghGraphqlFn: (query, variables) => {
+    assert.equal(normalize(query), normalize(sampleQuery));
+    seen.push(variables);
+    const stdin = JSON.stringify({ query, variables });
+    assert.equal(routeOf({ ...sample, stdin }).route, 'app');
+    assert.equal(decideReadRoute(sample.argv, { input: stdin, env: {}, config: { ...SERVER_CONFIG, repos: ['xindong/cindy-mivo-plugin'] } }).route, 'app');
+    assert.equal(decideReadRoute(sample.argv, { input: stdin, env: {}, config: { ...SERVER_CONFIG, repos: ['xindong/mivo-canvas-plugin'] } }).route, 'user');
+    return { data: { repository: { issue: { comments: { totalCount: 1, nodes: variables.cursor ? [{ isMinimized: false }] : [],
+      pageInfo: { hasNextPage: !variables.cursor, endCursor: variables.cursor ? null : 'issue-comment-cursor' } } } } } };
+  } });
+  assert.deepEqual(seen, [sampleVariables, { ...sampleVariables, cursor: 'issue-comment-cursor' }]);
+});
+
 test('每个条目的 flows 等于它所在文件的入口归属(mini / server / interactive),interactive 的 keep 才成立', () => {
   for (const e of inventory.entries) {
     assert.deepEqual([...e.flows].sort(), [...flowsByFile.get(e.source.file)].sort(), `${e.id}: flows 与 ${e.source.file} 的入口归属不符`);
@@ -1077,7 +1099,7 @@ test('每个条目的 flows 等于它所在文件的入口归属(mini / server /
 // ── SC11:旧 vendor + 新 vendor 双边复算 ─────────────────────────────────────
 // 旧 vendor 正文(9eb30bd 的 gh-app-classify.mjs 去掉前 4 行)以 base64 存在清单 classifier.legacyBody 里,
 // 校验 sha256 后写进系统临时目录,配当前 gh-read-route.mjs(本 PR 没改它)动态加载,得到「同步前」的 decideReadRoute。
-const SERVER_CONFIG = { token: 't', repos: ['xindong/mivo-canvas-plugin'], routes: SERVER_READ_ROUTES, logFile: '' };
+const SERVER_CONFIG = { token: 't', repos: ROUTING_REPOS, routes: SERVER_READ_ROUTES, logFile: '' };
 
 async function loadRouteModules() {
   const { legacyBody, legacyBodySha256, previousSha256 } = inventory.classifier;

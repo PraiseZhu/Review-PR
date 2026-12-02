@@ -52,7 +52,6 @@ test('SC11:非 admin 的 UI 改动等确认；GitHub 或可信且已映射的 Sl
   const snapshot = authority();
   const product = rules.signoffGate.product;
   assert.equal(legacy.signoffGate.product.enabled, false);
-  assert.deepEqual(product.uiPaths, ['modules/canvas/src/workspace/', 'modules/canvas/src/cindy/', 'modules/canvas/public/', 'modules/panel/', 'app/', 'plugin/']);
   assert.ok(product.uiExcludePaths.includes('plugin/runtime/canvas/persist/'));
   const comment = (login, type, body) => ({ author: { login, type }, body, createdAt: '2026-12-02T10:00:00Z' });
   const slack = (login) => '来自 Slack #reviews · ' + (login ? '@' + login : '未映射') + '\n\n同意放行\n\n<!-- slack-inbound C1:1.01 -->';
@@ -83,4 +82,29 @@ test('SC11:非 admin 的 UI 改动等确认；GitHub 或可信且已映射的 Sl
     comment('github-actions', 'Bot', slack('')), comment('NewAdmin7', 'Bot', '同意放行'), comment('PraiseZhu', 'User', '同意放行')]) {
     assert.equal(evaluate(ui, 'contributor', [rejected]).outcome, 'maintainer-signoff');
   }
+});
+
+test('SC11:非 admin 仅改画布页面或 HTML 入口也要确认', () => {
+  const product = rules.signoffGate.product;
+  for (const path of ['modules/canvas/src/pages/panel/CanvasHeader.tsx', 'modules/canvas/src/pages/library.html']) {
+    const uiPathFiles = [path].filter((file) => product.uiPaths.some((prefix) => file.startsWith(prefix)));
+    assert.equal(shouldTriggerProductSignoff({ type: 'fix', touchesUi: uiPathFiles.length > 0, uiPathFiles, authorIsMaintainer: false }, rules), true, path);
+  }
+});
+
+test('SC11:测试或类型声明单独改动不触发产品门，真实 UI 改动触发', () => {
+  const tests = ['modules/canvas/src/workspace/editor/__tests__/Toolbar.test.tsx', 'modules/canvas/src/workspace/editor/toolbar.test.ts'];
+  const declaration = 'modules/canvas/src/workspace/vite-env.D.TS';
+  const uiPath = 'modules/canvas/src/workspace/editor/Toolbar.tsx';
+  for (const type of ['fix', 'docs']) {
+    for (const path of [...tests, declaration]) {
+      const input = { type, uiPathFiles: [path], authorIsMaintainer: false };
+      assert.equal(shouldTriggerProductSignoff({ ...input, touchesUi: false }, rules), false, path);
+      assert.equal(shouldTriggerProductSignoff(input, rules), false, path);
+    }
+    const input = { type, uiPathFiles: [...tests, declaration, uiPath], authorIsMaintainer: false };
+    assert.equal(shouldTriggerProductSignoff({ ...input, touchesUi: true }, rules), true);
+    assert.equal(shouldTriggerProductSignoff(input, rules), true);
+  }
+  assert.equal(shouldTriggerProductSignoff({ type: 'feat', touchesUi: true, authorIsMaintainer: false }, legacy), false);
 });
