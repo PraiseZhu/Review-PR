@@ -783,7 +783,11 @@ node mivo/deploy/deploy-tuple.mjs --on pro|mini --old-skill <旧提交> --new-sk
 
 ### 换仓
 
-Mivo 迁到新仓时，本仓代码里不再写死仓名，目标仓只有一个来源：Mini 生产实例配置 `~/mivo-prereview/config/mivo.json` 的 `workflowRepo`（`install-mini.sh` 写，`--workflow-repo` 不给就等于 `--target-repo`）。`deploy-tuple.mjs`、`auto-update.mjs` 和不带 `--repo` 的 `models/switch.mjs` 都读它，读不到或格式不对就在加锁、写停点、调 gh 之前报错退出，不猜仓名（所以在 Mini 以外的机器上跑 `switch.mjs` 要显式给 `--repo`）。服务器审查的仓名来自派发入参 `target_repo`，任务书首行按它生成：旧仓下与改前逐字一致（`specDigest` 不变），换仓后变一次，开放 PR 按上节「规则改版，代码未变」处理。
+Mini 按实例配置的 `targetRepo`，服务器按派发入参 `target_repo`，加载 `review-pr/config/repos/<owner>__<repo>/profile.json`；不认识的目标仓在派发、审查前报错，不回退到老仓。`workflowRepo` 是派发 workflow 的仓，可与审查目标不同。换版本和换模型仍从生产实例配置取 `workflowRepo`；在 Mini 以外跑 `switch.mjs` 要显式给 `--repo`。
+
+新增仓时，在 `review-pr/config/repos/` 下加小写仓名档案，指向该仓的 `pr-rules.json`、`rule-map.md` 和 `mivo/config/repos/` 下的 `review-features.json`；填目标仓内的工作流、交接、产品规则和预检路径。段落在规则 JSON 中声明，交接范围与仓方管理的标签在档案里声明。老仓档案直接引用原文件，沙箱档案显式继承老路径并选沙箱规则；老仓和沙箱保留原来的规则及开关文件覆盖入口，新仓不受旧覆盖变量影响。老仓任务书和 `specDigest` 不变。
+
+新仓的 `canvas`、`joint` 要有交接，`mivo`、`docs` 只提示。新仓的七个同名状态标签由 `mivo-policy` / `mivo-verify` 管理；审查机不建、不改、不贴、不摘，继续以当前提交的检查和评审事实判门。`--drift`、`--preview` 用清单中 `newRepo` 的档案；可用 `--new-ref` 只读验证尚未合入的链路分支。
 
 实例名保持 `mivo`：心跳、主备 key 状态（`round.mjs` 只在 `instance=mivo` 且 `mode=live` 时写）、换版本的状态路径 `state/mivo/mivo` 都认这个名字。新建仓（PR 号从 1 开始）时旧状态按 PR 号存，必须先整体归档 `state/mivo` 和 `repos/mivo`，否则新 #5 会读到旧 #5 的记录；GitHub 转移（编号保留）只改镜像的 origin。
 

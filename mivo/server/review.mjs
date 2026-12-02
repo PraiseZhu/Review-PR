@@ -18,7 +18,8 @@ import { loadReviewSpec, buildReviewPrompt, buildSpecManifest, specDigestOf, rul
 import { loadFocusConfig } from '../lib/focus.mjs';
 import { loadProductRulesMode, readProductRules, resolveLanding, toProductRulesState } from '../lib/product-rules.mjs';
 import { loadTaskIssueMode, collectTaskIssue, TASK_ISSUE_FILE, isTaskBoundaryActive, toTaskIssuePlanText } from '../lib/task-issue.mjs';
-import { loadHandoffMode, readHandoffFacts, toHandoffPending, readHandoffReview, toHandoffSnapshot, checkPreviousHandoffCoverage, parseLsTree } from '../lib/handoff.mjs';
+import { loadHandoffMode, loadRepoHandoff, toHandoffPending, readHandoffReview, toHandoffSnapshot, checkPreviousHandoffCoverage, parseLsTree } from '../lib/handoff.mjs';
+import { LEGACY_PROFILE, loadRepoProfile, ownsLabel } from '../lib/repo-profile.mjs';
 import { parseDeferrals, verifyDeferrals, toIssueRead, toDeferredSummary, keyedDeferrals } from '../lib/deferrals.mjs';
 import { collectRulings, collectRebuttals, collectAdjudications, confirmAdjudications } from '../lib/rulings.mjs';
 import { buildThreadResolutionPlan } from '../lib/thread-resolution.mjs';
@@ -42,9 +43,9 @@ const ROUTE_LOG = join(OUT, 'gh-routes.jsonl');
 const REPO_DIR = join(WORK, 'repo');
 const INPUT_DIR = join(WORK, 'input');
 // [MIVO-PATCH gate-bases] 检查名按目标分支取:门禁分支(gateBases)写 review-pr (integration),其余写 review-pr。
-const RULES_FILE = process.env.MIVO_REVIEW_RULES_FILE || join(SKILL_ROOT, 'review-pr', 'config', 'pr-rules.json');
+let profile;
 let gateBasesCache = null;
-const gateBases = () => (gateBasesCache ??= loadGateBases(RULES_FILE));
+const gateBases = () => (gateBasesCache ??= loadGateBases(profile.rulesFile));
 const MERGE_READY_LABEL = 'review:merge-ready';
 // 同一次运行里增量判干净后再接收口全量,要求的最低剩余模型预算:主审 45 分钟(56 次 full workflow 的 p90,含 workflow 开销,按保守窗口用)
 // + 备用预留 20 分钟 + 两段收尾余量。低于这个数不启动收口,结果标「收口待补」,Mini 下一次对同一 head 直接派全量。
@@ -81,7 +82,8 @@ function inputs() {
 function scriptEnv(extra = {}) {
   const env = { ...process.env, REVIEW_PR_REPO_ROOT: REPO_DIR, REVIEW_PR_STATE_DIR: join(WORK, 'review-state'),
     REVIEW_PR_SELF_WRITE_DIR: join(WORK, 'self-writes'), REVIEW_PR_GH_ROUTE_LOG: ROUTE_LOG, ...extra };
-  if (process.env.MIVO_REVIEW_RULES_FILE) env.REVIEW_PR_RULES_FILE = process.env.MIVO_REVIEW_RULES_FILE;
+  env.REVIEW_PR_TARGET_REPO = profile.repo;
+  env.REVIEW_PR_RULES_FILE = profile.rulesFile;
   return env;
 }
 
@@ -151,39 +153,39 @@ async function prepare() {
     if (input.action === 'protected-approve') return prepareProtectedApprove(state, ctx);
 
     // 作者交接(lib/handoff.mjs):prepare 有 GitHub 令牌,在这里读;codex 阶段只用 state.handoff。开关 off 时不读。
-    const handoffMode = loadHandoffMode(process.env.MIVO_REVIEW_FEATURES_FILE || join(SKILL_ROOT, 'mivo', 'config', 'review-features.json'));
+    const handoffMode = loadHandoffMode(profile.featuresFile);
     if (handoffMode.warning) state.warnings.push(handoffMode.warning);
-    ctx.mivoHandoff = { featureMode: handoffMode.mode,
-      facts: handoffMode.mode === 'off' ? null : readHandoffFacts({ repo: input.targetRepo, head: input.head, ghFn: (args) => gh(args, { allowFail: true }) }) };
+    ctx.mivoHandoff = loadRepoHandoff({ profile, featureMode: handoffMode.mode, body: ctx.meta?.body,
+      head: input.head, ghFn: (args) => gh(args, { allowFail: true }) });
     if (ctx.mivoHandoff.facts?.readError) state.warnings.push(`交接事实读不到:${ctx.mivoHandoff.facts.readError}`);
     // review.md 结构化解析:从 PR head 的 git 对象读,不执行 PR 里的任何脚本;读不到/格式不对只记 warning。
     if (handoffMode.mode !== 'off') {
       // diffFiles:本 PR 改动的文件,作者写短文件名时先在这里找唯一匹配(lib/handoff.mjs parseReviewHandoff)。
-      ctx.mivoHandoff.review = readHandoffReview({ prNumber: input.pr, head: input.head, gitFn: (args) => git(args, { allowFail: true, timeoutMs: 120_000 }),
+      ctx.mivoHandoff.review = readHandoffReview({ prNumber: input.pr, head: input.head, paths: profile.paths, gitFn: (args) => git(args, { allowFail: true, timeoutMs: 120_000 }),
         diffFiles: Object.keys(splitDiffByFile(readFileSync(diffFile, 'utf8'))) });
       for (const w of ctx.mivoHandoff.review.warnings.slice(0, 20)) state.warnings.push(`交接 review.md:${w.message}`);
     }
     state.handoff = ctx.mivoHandoff;
     // 规则改版时是否强制全量(维护者开关,默认 false):读不到或不合法按 false 处理并写进结果包 warnings。
-    const specChange = loadSpecChangePolicy(() => readFileSync(process.env.MIVO_REVIEW_FEATURES_FILE || join(SKILL_ROOT, 'mivo', 'config', 'review-features.json'), 'utf8'));
+    const specChange = loadSpecChangePolicy(() => readFileSync(profile.featuresFile, 'utf8'));
     if (specChange.warning) state.warnings.push(specChange.warning);
     state.specChange = { forceFull: specChange.forceFull };
     // 收口策略(lib/scope.mjs loadClosingPolicy,#262):chain=小改动只审改动处、定期全量;缺省、读不到或不合法按 final-full(放行前一律收口全量)并告警。
-    const closing = loadClosingPolicy(() => readFileSync(process.env.MIVO_REVIEW_FEATURES_FILE || join(SKILL_ROOT, 'mivo', 'config', 'review-features.json'), 'utf8'));
+    const closing = loadClosingPolicy(() => readFileSync(profile.featuresFile, 'utf8'));
     if (closing.warning) state.warnings.push(closing.warning);
     state.closing = { mode: closing.mode };
     // 审查重点(lib/prompt.mjs toFocusLines):CI 已覆盖的全量命令清单;读不到或不合法按空清单处理并告警。
-    const focus = loadFocusConfig(process.env.MIVO_REVIEW_FEATURES_FILE || join(SKILL_ROOT, 'mivo', 'config', 'review-features.json'));
+    const focus = loadFocusConfig(profile.featuresFile);
     if (focus.warning) state.warnings.push(focus.warning);
     state.focus = { ciCovered: focus.ciCovered };
     // 产品规则开关(lib/product-rules.mjs):读不到或不合法按 off 处理并告警;规则本身在下面拿到 diff 文件后再读。
-    const productRulesMode = loadProductRulesMode(process.env.MIVO_REVIEW_FEATURES_FILE || join(SKILL_ROOT, 'mivo', 'config', 'review-features.json'));
+    const productRulesMode = loadProductRulesMode(profile.featuresFile);
     if (productRulesMode.warning) state.warnings.push(productRulesMode.warning);
     // 后来发现分桶开关(lib/report.mjs splitLateFindings):读不到或不合法按 off 处理并告警;未改动文件清单在下面算完范围后再定。
-    const lateMode = loadLateFindingsMode(process.env.MIVO_REVIEW_FEATURES_FILE || join(SKILL_ROOT, 'mivo', 'config', 'review-features.json'));
+    const lateMode = loadLateFindingsMode(profile.featuresFile);
     if (lateMode.warning) state.warnings.push(lateMode.warning);
     // 任务 issue 开关(lib/task-issue.mjs):读不到或不合法按 off 处理并告警;issue 本身在下面拿到 diff 文件后再读。
-    const taskIssueMode = loadTaskIssueMode(process.env.MIVO_REVIEW_FEATURES_FILE || join(SKILL_ROOT, 'mivo', 'config', 'review-features.json'));
+    const taskIssueMode = loadTaskIssueMode(profile.featuresFile);
     if (taskIssueMode.warning) state.warnings.push(taskIssueMode.warning);
     const gate = decideGate(ctx);
     if (gate.stage !== 'review') {
@@ -216,9 +218,9 @@ async function prepare() {
     const previous = input.prevRunId ? downloadPrevious(input, state) : null;
     // 4a. 产品规则:从 PR head 的 git 对象读 docs/product-rules/,落地 issue 的状态只在这里(有令牌)查;codex 阶段只用 state.productRules。
     if (productRulesMode.mode !== 'off') {
-      const read = readProductRules({ head: input.head, gitFn: (args) => git(args, { allowFail: true, timeoutMs: 120_000 }) });
+      const read = readProductRules({ head: input.head, directory: profile.paths.productRulesDir, gitFn: (args) => git(args, { allowFail: true, timeoutMs: 120_000 }) });
       const landing = read.status === 'parsed' ? resolveLanding({ rules: read.rules, ghFn: (args) => gh(args, { allowFail: true, timeoutMs: 60_000 }) }) : null;
-      state.productRules = toProductRulesState({ mode: productRulesMode.mode, read, landing, files: Object.keys(diffFiles) });
+      state.productRules = toProductRulesState({ mode: productRulesMode.mode, read, landing, files: Object.keys(diffFiles), directory: profile.paths.productRulesDir });
       for (const w of state.productRules.warnings.slice(0, 20)) state.warnings.push(`产品规则:${w.message}`);
       writeJson(join(INPUT_DIR, 'product-rules.json'), state.productRules);
     }
@@ -233,7 +235,7 @@ async function prepare() {
       state.taskIssue = { mode: taskIssueMode.mode, file, summary };
     }
     // 任务书版本:规则文件按 base 读(PR 改规则文件本身是被审对象,不能用它放宽审查),base 取不到回退 head 并告警(lib/prompt.mjs)。
-    const spec = loadReviewSpec(SKILL_ROOT);
+    const spec = loadReviewSpec(SKILL_ROOT, profile);
     const rules = readRuleSources({ paths: ruleFilesFor({ spec, files: Object.keys(diffFiles) }), base: input.base, head: input.head,
       git: (args) => git(args, { allowFail: true, timeoutMs: 120_000 }) });
     if (rules.warning) state.warnings.push(rules.warning);
@@ -247,7 +249,7 @@ async function prepare() {
     const specDigest = specDigestOf(buildSpecManifest({ spec, repo: input.targetRepo, tier, files: Object.keys(diffFiles), handoffMode: state.handoff?.featureMode ?? 'off',
       ciCovered: state.focus?.ciCovered ?? [], productRulesMode: state.productRules?.featureMode ?? 'off', taskIssueMode: state.taskIssue?.mode ?? 'off',
       readFile: (path) => rules.files[path] ?? null,
-      config: readFileSync(RULES_FILE, 'utf8') }));
+      config: readFileSync(profile.rulesFile, 'utf8') }));
     const current = {
       head: input.head, baseRefName: ctx.meta.baseRefName, diffHash: ctx.evidence?.diffHash,
       filePatchHashes: filePatchHashes(diffFiles), filePatchHashesV2: filePatchHashesV2(diffFiles),
@@ -490,7 +492,8 @@ function deps() {
     const ctx = readJson(state.context.file);
     const deps = [...new Set((ctx.signoff?.triggers ?? []).flatMap((t) => t.newDependencyNames ?? []))];
     const scan = runScript('security-scan.mjs', ['--base', state.input.base, ...deps.flatMap((d) => ['--dep', d])],
-      { cwd: REPO_DIR, env: { ...stripSecrets(process.env), PATH: semgrepPath(), REVIEW_PR_REPO_ROOT: REPO_DIR, REVIEW_PR_STATE_DIR: join(WORK, 'scan-state') }, timeoutMs: 10 * 60_000 });
+      { cwd: REPO_DIR, env: { ...stripSecrets(process.env), PATH: semgrepPath(), REVIEW_PR_REPO_ROOT: REPO_DIR,
+        REVIEW_PR_STATE_DIR: join(WORK, 'scan-state'), REVIEW_PR_TARGET_REPO: profile.repo, REVIEW_PR_RULES_FILE: profile.rulesFile }, timeoutMs: 10 * 60_000 });
     writeJson(join(INPUT_DIR, 'security-scan.json'), scan);
     state.securityScan = { file: join(INPUT_DIR, 'security-scan.json'), ok: scan.ok !== false };
   }
@@ -548,7 +551,7 @@ async function codex() {
   const ring = toKeyRing(process.env);
   state.warnings.push(...roleWarnings(process.env), ...ring.warnings);
   const promptFor = (scope, scopeFile) => buildReviewPrompt({
-    spec: loadReviewSpec(SKILL_ROOT), repo: input.targetRepo, ctx, scope, workdir: REPO_DIR, tier: state.tier,
+    spec: loadReviewSpec(SKILL_ROOT, profile), repo: input.targetRepo, ctx, scope, workdir: REPO_DIR, tier: state.tier,
     inputs: { contextFile: state.context.file, diffFile: state.context.diffFile, scopeFile,
       securityScanFile: state.securityScan?.file, rulesBaseDir: state.rulesBaseDir ?? null, taskIssueFile: state.taskIssue?.file ?? null },
     deferrals: state.deferrals?.verified ?? [],
@@ -708,7 +711,7 @@ async function codex() {
   try {
     // 逐条核对员(lib/verify.mjs):off 不动;shadow 只记录;enforce 由 publish 把被推翻/降级的 P1/P2 移出阻断。整段在这里吞掉异常——
     // 入口的 catch 会把异常变成 finishEarly(error),那样核对员出错就让整轮审查作废了;出错的条目照常阻断。核对调用不写进 state.codex.attempts。
-    const features = loadFeatures(process.env.MIVO_REVIEW_FEATURES_FILE || join(SKILL_ROOT, 'mivo', 'config', 'review-features.json'));
+    const features = loadFeatures(profile.featuresFile);
     state.warnings.push(...features.warnings);
     // 核对员模型:角色变量 MIVO_REVIEW_ROLE_VERIFIER 合法时覆盖开关文件里的 model/effort,其余开关照旧。
     const verifierRole = roleModel('verifier', process.env);
@@ -1276,7 +1279,9 @@ async function publishClean(state, result, reportFile) {
 async function publishAdvisory(state, result, reportFile, { blockers = [], retry = false } = {}) {
   const input = state.input;
   const pendingGates = state.pendingGates ?? [];
-  const pending = [...pendingGates.map((gate) => PENDING_GATE_TEXT[gate] ?? gate), ...blockers];
+  const pending = [...pendingGates.map((gate) => gate === 'handoff'
+    ? PENDING_GATE_TEXT.handoff.replace(LEGACY_PROFILE.paths.handoffDir, profile.paths.handoffDir)
+    : PENDING_GATE_TEXT[gate] ?? gate), ...blockers];
   // threads-unresolved 表示「前置门没过、没进审查」,轮次汇总会拒绝它带 enteredReview;只剩机器人 thread 记 merge-blocked。
   const outcome = pendingGates.includes('ui-evidence') || pendingGates.includes('handoff') ? 'format' : 'merge-blocked';
   const why = pending.join(';');
@@ -1368,8 +1373,10 @@ function postReportComment(state, reportFile, { marker = `<!-- mivo-review:repor
 function attachMergeReady(state, result, gates) {
   if (gates.blockers.length === 0) return addMergeReady(state, result);
   removeMergeReady(state, result);
-  result.mivo.labelWithheld = gates.blockers;
-  result.warnings.push(`review:merge-ready 没挂(挂标前门禁复核未过):${gates.blockers.map((blocker) => blocker.reason).join(';')}`);
+  if (ownsLabel(profile, MERGE_READY_LABEL)) {
+    result.mivo.labelWithheld = gates.blockers;
+    result.warnings.push(`review:merge-ready 没挂(挂标前门禁复核未过):${gates.blockers.map((blocker) => blocker.reason).join(';')}`);
+  }
   if (gates.retry) result.retry = true;
 }
 
@@ -1389,6 +1396,7 @@ function runPreMerge(state) {
 }
 
 function addMergeReady(state, result) {
+  if (!ownsLabel(profile, MERGE_READY_LABEL)) return;
   const input = state.input;
   run('gh', ['api', '--method', 'POST', `repos/${input.targetRepo}/labels`, '-f', `name=${MERGE_READY_LABEL}`, '-f', 'color=0E8A16',
     '-f', 'description=Mivo 自动审查:当前 head 审查通过'], { cwd: REPO_DIR, allowFail: true });
@@ -1402,6 +1410,7 @@ function addMergeReady(state, result) {
 }
 
 function removeMergeReady(state, result) {
+  if (!ownsLabel(profile, MERGE_READY_LABEL)) return;
   const input = state.input;
   const r = recordedPrWrite(state, ['api', '--method', 'DELETE', `repos/${input.targetRepo}/issues/${input.pr}/labels/${encodeURIComponent(MERGE_READY_LABEL)}`], { cwd: REPO_DIR, allowFail: true });
   if (!r.ok && !/404|Label does not exist/i.test(r.stderr)) result.warnings.push(`review:merge-ready 标签没摘掉:${r.stderr.trim().slice(0, 200)}`);
@@ -1477,6 +1486,15 @@ const phase = process.argv[2];
 if (!WORK) { console.error('缺少 MIVO_REVIEW_WORK'); process.exit(2); }
 const phases = { prepare, deps, codex, publish };
 if (!phases[phase]) { console.error(`用法: review.mjs <${Object.keys(phases).join('|')}>`); process.exit(2); }
+if (phase !== 'publish' || existsSync(STATE_FILE)) {
+  try {
+    const targetRepo = phase === 'prepare' ? process.env.INPUT_TARGET_REPO : loadState().input.targetRepo;
+    profile = loadRepoProfile(targetRepo, { rulesFile: process.env.MIVO_REVIEW_RULES_FILE, featuresFile: process.env.MIVO_REVIEW_FEATURES_FILE });
+  } catch (error) {
+    console.error(`[review ${phase}] ${error.message}`);
+    process.exit(1);
+  }
+}
 try {
   await phases[phase]();
 } catch (error) {

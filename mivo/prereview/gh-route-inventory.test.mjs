@@ -1152,9 +1152,9 @@ const WRITE_NOT_ALLOWLISTED = [
 // #1867(Mivo e1b1f040f)把标签建/改/删放进写白名单:受管标签 = review:merge-ready / awaiting-discussion / status:<x> / touches:<x>,
 // 前置审查真实增删改的就是这批。下面六条是 e1b1f040f 之前判 user 的标签写,现在判 app-write/issues,清单里不再带 keep。
 const MANAGED_LABEL_WRITES = [
-  ['round.run_gh.6daafa4b76', 'sample', 'issue_label_remove'],
-  ['round.run_gh.ff1da62fed', 'sample', 'issue_label_remove'],
-  ['round.run_gh.ac36c77317', 'sample', 'issue_label_remove'],
+  ['round.run_gh.2656d6cda9', 'sample', 'issue_label_remove'],
+  ['round.run_gh.69b9480e93', 'sample', 'issue_label_remove'],
+  ['round.run_gh.1bae7d229e', 'sample', 'issue_label_remove'],
   ['lib.ghFn.444d0d2703', 'label-remove', 'issue_label_remove'],
   ['lib.ghFn.fb2b3a6c1a', 'sample', 'label_create'],
   ['lib.ghFn.0f9646b182', 'sample', 'label_create'],
@@ -1179,7 +1179,7 @@ test('SC1:#1752 写侧翻转——白名单内的写判 app-write(四类权限�
   }
   assert.deepEqual([...categories].sort(), [...APP_WRITE_CATEGORIES].sort());
   // 代表性:variable / workflow run / issue 评论与标签 / pr comment / review / dismissal 各一条
-  for (const [id, name] of [['round.run_gh.0497c184ab', 'sample'], ['round.run_gh.80c034b02c', 'workflow-run'], ['retry-ci.gh.fec055339a', 'sample'], ['close-product-issue.gh.ef632f0405', 'sample'], ['lib.ghFn.444d0d2703', 'label-add'], ['notify-author-resolve.writeGh.0b290ee368', 'sample'], ['request-changes-reviewed-pr.write.753522cf29', 'sample'], ['dismiss-review.ghFn.a491648a3f', 'sample'], ['post-merge-sweep.gh.a1909783dd', 'sample']]) {
+  for (const [id, name] of [['round.run_gh.e6843a7962', 'sample'], ['round.run_gh.ea777566b5', 'workflow-run'], ['retry-ci.gh.fec055339a', 'sample'], ['close-product-issue.gh.ef632f0405', 'sample'], ['lib.ghFn.444d0d2703', 'label-add'], ['notify-author-resolve.writeGh.0b290ee368', 'sample'], ['request-changes-reviewed-pr.write.753522cf29', 'sample'], ['dismiss-review.ghFn.a491648a3f', 'sample'], ['post-merge-sweep.gh.a1909783dd', 'sample']]) {
     const c = byName(id, name);
     assert.equal(c.expected, APP_WRITE, `${id}/${name}`);
     assert.deepEqual(['flipsIn', 'keep', 'exception', 'guard'].filter((key) => key in c), [], `${id}/${name}`);
@@ -1232,7 +1232,7 @@ test('SC2:api user / viewer{login} 三条保留 PraiseZhu——praisezhu-excepti
 
 test('读侧 #1751 落地后的清单——身份相关的读保留 PraiseZhu,其余读都翻成 app', () => {
   // 翻成 app 的读(只列有代表性的):管理类读在 adminRead 下、secrets 读在 secretsRead 下、元数据读本来就放行
-  for (const [id, name] of [['lib.ghFn.5afb123571', 'sample'], ['lib.ghFn.e0f8dad167', 'sample'], ['bypass-reason.gh.b6f86b3d66', 'sample'], ['round.ghRead.e526942497', 'sample'], ['round.run_gh.a707605965', 'sample'], ['lib.ghFn.182eb9b1fa', 'sample'], ['lib.ghFn.ef985755e1', 'sample']]) {
+  for (const [id, name] of [['lib.ghFn.5afb123571', 'sample'], ['lib.ghFn.e0f8dad167', 'sample'], ['bypass-reason.gh.b6f86b3d66', 'sample'], ['round.ghRead.e526942497', 'sample'], ['round.run_gh.851a93408d', 'sample'], ['lib.ghFn.182eb9b1fa', 'sample'], ['lib.ghFn.ef985755e1', 'sample']]) {
     const c = byName(id, name);
     assert.equal(c.expected, 'app', `${id}/${name}`);
     assert.equal(c.flipsIn, undefined);

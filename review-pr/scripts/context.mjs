@@ -43,6 +43,7 @@ import { fileURLToPath } from 'node:url';
 import { createContextEvidence, loadCachedCode, sameCodeRevision, writeDiffFile } from './context-cache.mjs';
 import { readPrDiff } from './pr-diff.mjs';
 import { FIX_WATCHDOG_MS } from './fix-session-state.mjs';
+import { profileFormatSections } from './lib.mjs';
 
 // ── PR 提交规范与维护者 gate 配置：单一真相源在 Skill config/pr-rules.json ──
 // featureSections / bugfixSections 需与 .github/PULL_REQUEST_TEMPLATE.md 的必填段落
@@ -413,12 +414,12 @@ try {
   const titleVague = TITLE_VAGUE_RE.test(title);
   const isLight = LIGHT_TYPES.includes(type);
   const template = type === 'fix' ? 'bugfix' : isLight ? 'light' : 'feature';
-  const wantSections = template === 'bugfix' ? BUGFIX_SECTIONS : template === 'feature' ? FEATURE_SECTIONS : [];
-  const sections = {};
+  const wantSections = template === 'bugfix' ? BUGFIX_SECTIONS : template === 'feature' || prRules.handoffScopes ? FEATURE_SECTIONS : [];
+  const sections = prRules.handoffScopes ? profileFormatSections(body, wantSections) : {};
   // 段落存在性用标题锚定(^#+ 行内含关键词),不做全文 substring:本仓段落名短
   // (如「风险」),全文 includes 会被正文里"无风险/低风险"之类误命中,硬判层失去拦截力。
   const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  for (const h of wantSections) sections[h] = new RegExp('^#{1,6}\\s+.*' + escRe(h), 'im').test(body);
+  if (!prRules.handoffScopes) for (const h of wantSections) sections[h] = new RegExp('^#{1,6}\\s+.*' + escRe(h), 'im').test(body);
   const missingSections = wantSections.filter((h) => !sections[h]);
 
   // checklist 统计只限 self-review 标题到下一个标题之间的段内复选框——
@@ -571,8 +572,8 @@ try {
   const formatIssues = [];
   if (!titleTypeOk) formatIssues.push('Title 缺少合规 type 前缀(feat/fix/refactor/perf/chore/docs/test/revert/build/ci,格式 `<type>(<scope>): <描述>`)');
   if (titleVague) formatIssues.push('Title 命中含糊词黑名单');
+  if (missingSections.length) formatIssues.push(`Description 缺段落: ${missingSections.join(' / ')}`);
   if (template !== 'light') {
-    if (missingSections.length) formatIssues.push(`Description 缺段落: ${missingSections.join(' / ')}`);
     // 本仓 PR 模板(三节制)不含 Self-review Checklist 段——不强制;
     // 作者自发写了 checklist 时才校验勾选率(勾不满说明自检没做完)。
     if (checklistHasSection && checklistTotal > 0 && checklistRatio < 0.8) {

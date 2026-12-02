@@ -2,6 +2,7 @@
 // 2026-11-06 xindong/mivo-canvas-plugin#1927:标签挂上后转草稿,草稿不进送审名单,dropStaleMergeReady 永远轮不到它,标签挂了 1 小时 24 分。
 // 做法同 stale-merge-ready.test.mjs:从 round.mjs 源码抽出具名函数放进 vm,gh / 日志用替身;判据函数用真的。
 import test from 'node:test';
+import { LEGACY_PROFILE, loadRepoProfile, ownsLabel } from '../lib/repo-profile.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
@@ -19,12 +20,12 @@ function extractFunction(name) {
 const LABEL = 'review:merge-ready';
 const issue = (number, labels = [LABEL], pull = true) => ({ number, ...(pull ? { pull_request: {} } : {}), labels: labels.map((name) => ({ name })) });
 
-function makeWorld({ mode = 'live', fenced = false, failures = {} } = {}) {
+function makeWorld({ mode = 'live', fenced = false, failures = {}, profile = LEGACY_PROFILE } = {}) {
   const deletes = [];
   const logs = [];
   const sandbox = {
     toDraftMergeReadyPrs, MERGE_READY_LABEL: LABEL, encodeURIComponent, String,
-    CONFIG: { targetRepo: 'o/r', repoRoot: '/repo', mode }, ENV: {}, FENCED: fenced,
+    CONFIG: { targetRepo: 'o/r', repoRoot: '/repo', mode, profile }, ENV: {}, FENCED: fenced, ownsLabel,
     log: (event, detail) => logs.push({ event, ...detail }),
     run: (command, args) => {
       deletes.push(args.join(' '));
@@ -88,6 +89,12 @@ test('toDraftMergeReadyPrs:只返回挂着标签的草稿 PR,升序;labels 兼�
   assert.deepEqual(toDraftMergeReadyPrs({ issues: [issue(9), issue(4), issue(6)], draftPrs: [4, 9, 100], label: LABEL }), [4, 9]);
   assert.deepEqual(toDraftMergeReadyPrs({ issues: [{ number: 2, pull_request: {}, labels: [LABEL] }], draftPrs: ['2'], label: LABEL }), [2]);
   assert.deepEqual(toDraftMergeReadyPrs({ issues: [issue(9)], draftPrs: [9], label: '' }), []);
+});
+
+test('新仓草稿上已有 merge-ready:Mini 不摘新仓自己写的标签', () => {
+  const world = makeWorld({ profile: loadRepoProfile('xindong/cindy-mivo-plugin') });
+  world.drop([issue(1927)], [1927]);
+  assert.deepEqual(world.deletes, []);
 });
 
 test('接线:admitRound 在 admit-candidates 返回后(含 admit-none 的退出码 2)用 wakeHeldPrs 读到的 issue 列表和 draftPrs 摘标签', async () => {

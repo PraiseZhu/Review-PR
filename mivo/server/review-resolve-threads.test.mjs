@@ -2,7 +2,7 @@
 // runner 用替身(记录 stdin 请求、回放预设回执);runner 自己和生产写入路径的行为见 lib/resolve-fixed-threads.test.mjs。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, copyFileSync, rmSync, chmodSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, copyFileSync, cpSync, rmSync, chmodSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, delimiter, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,7 +13,7 @@ const LIB_DIR = join(SERVER_DIR, '..', 'lib');
 const SHA = 'a'.repeat(40);
 const OLD = '1'.repeat(12);
 const FINDING_ID = '123456789abc';
-const RUN_URL = 'https://github.com/o/r/actions/runs/42';
+const RUN_URL = 'https://github.com/xindong/mivo-canvas-plugin/actions/runs/42';
 const REVIEWER = 'reviewer-bot';
 const REPORT = ['## Findings', '无', '## Rule coverage', 'AGENTS.md', '## Verification', '未执行', '## Overall', 'pass —— 没有 P0/P1/P2。'].join('\n');
 const DIFF = ['diff --git a/src/a.ts b/src/a.ts', 'index 1..2 100644', '--- a/src/a.ts', '+++ b/src/a.ts', '@@ -1,1 +1,2 @@', ' keep', '+added'].join('\n');
@@ -37,6 +37,9 @@ function makeRoot({ runnerSummary }) {
   // [MIVO-PATCH gate-bases] review.mjs 按目标分支取检查名:要规则配置里的 gateBases。
   mkdirSync(join(root, 'review-pr', 'config'), { recursive: true });
   copyFileSync(join(SERVER_DIR, '..', '..', 'review-pr', 'config', 'pr-rules.json'), join(root, 'review-pr', 'config', 'pr-rules.json'));
+  const reviewRoot = join(SERVER_DIR, '..', '..', 'review-pr');
+  cpSync(join(reviewRoot, 'config', 'repos'), join(root, 'review-pr', 'config', 'repos'), { recursive: true });
+  for (const file of ['lib.mjs', 'runtime-io.mjs']) copyFileSync(join(reviewRoot, 'scripts', file), join(root, 'review-pr', 'scripts', file));
   copyFileSync(join(scripts, 'vendor', 'gh-app-classify.mjs'), join(root, 'review-pr', 'scripts', 'vendor', 'gh-app-classify.mjs'));
   writeFileSync(join(root, 'review-pr', 'scripts', 'finish-reviewed-pr.mjs'), `import { readFileSync, writeFileSync } from 'node:fs';
 const out = JSON.parse(readFileSync(process.env.STUB_FINISH, 'utf8'));
@@ -65,7 +68,7 @@ try { input = fs.readFileSync(0, 'utf8'); } catch {}
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, input }) + '\\n');
 if (args.includes('--paginate')) { process.stdout.write('[[]]'); process.exit(0); }
 if (args.includes('DELETE')) { process.stderr.write('HTTP 404'); process.exit(1); }
-if (args.length === 2 && args[0] === 'api' && args[1] === 'repos/o/r/pulls/7') { process.stdout.write(JSON.stringify({ head: { sha: ${JSON.stringify(SHA)} }, labels: [], updated_at: new Date(Date.now() - 1000).toISOString() })); process.exit(0); }
+if (args.length === 2 && args[0] === 'api' && args[1] === 'repos/xindong/mivo-canvas-plugin/pulls/7') { process.stdout.write(JSON.stringify({ head: { sha: ${JSON.stringify(SHA)} }, labels: [], updated_at: new Date(Date.now() - 1000).toISOString() })); process.exit(0); }
 process.stdout.write(JSON.stringify({ id: 5, updated_at: new Date().toISOString() }));
 `);
   chmodSync(join(bin, 'gh'), 0o755);
@@ -80,11 +83,11 @@ function setup({ threads = [oldThread()], mode = 'live', scopeMode = 'full', run
   for (const dir of ['input', 'out', 'repo']) mkdirSync(join(work, dir), { recursive: true });
   writeFileSync(join(work, 'input', 'context.json'), JSON.stringify({ pr: 7, meta: {}, approvalPolicy: { viewer: REVIEWER }, history: { reviewThreads: threads } }));
   writeFileSync(join(work, 'input', 'pr.diff'), DIFF);
-  const input = { targetRepo: 'o/r', workflowRepo: 'o/r', pr: 7, head: SHA, base: SHA, tier: 'standard', prevRunId: '',
+  const input = { targetRepo: 'xindong/mivo-canvas-plugin', workflowRepo: 'xindong/mivo-canvas-plugin', pr: 7, head: SHA, base: SHA, tier: 'standard', prevRunId: '',
     roundId: 'round-12345678', attempt: 1, mode, action: 'review', skillSha: SHA, runId: '42', runUrl: RUN_URL };
   writeFileSync(join(work, 'state.json'), JSON.stringify({ version: 1, input, phase: 'prepared', tier: 'standard', warnings: [], errors: [],
     lockToken: 'lock-token', authorityDigest: 'digest',
-    context: { file: join(work, 'input', 'context.json'), diffFile: join(work, 'input', 'pr.diff'), url: 'https://github.com/o/r/pull/7', viewer: REVIEWER,
+    context: { file: join(work, 'input', 'context.json'), diffFile: join(work, 'input', 'pr.diff'), url: 'https://github.com/xindong/mivo-canvas-plugin/pull/7', viewer: REVIEWER,
       evidence: { head: SHA, base: SHA, baseRefName: 'main', diffHash: 'd1' }, baseRefName: 'main', viewerIsAuthor: true },
     current: { specDigest: 'spec-xyz', filePatchHashes: { 'src/a.ts': 'h' }, totalDiffLines: 1, triggerKinds: [] },
     scope: { mode: scopeMode, reason: '没有上一轮审查记录', files: ['src/a.ts'], previousFindings: [] }, checkRunId: 99, pendingGates,
@@ -240,7 +243,7 @@ function runWithRequestChanges(receipt, check) {
     check(publish(env, fakeGh(work)));
   } finally { rmSync(env.root, { recursive: true, force: true }); }
 }
-const REVIEW_RECEIPT = { ok: true, submitted: true, reviewId: 77, reviewUrl: 'https://github.com/o/r/pull/7#pullrequestreview-77', action: 'REQUEST_CHANGES', threadUrls: [] };
+const REVIEW_RECEIPT = { ok: true, submitted: true, reviewId: 77, reviewUrl: 'https://github.com/xindong/mivo-canvas-plugin/pull/7#pullrequestreview-77', action: 'REQUEST_CHANGES', threadUrls: [] };
 
 test('F2 request-changes 本轮确实新发布(alreadySubmitted=false)→ 调用 runner', () => {
   runWithRequestChanges({ ...REVIEW_RECEIPT, alreadySubmitted: false }, ({ result, runnerCalls }) => {

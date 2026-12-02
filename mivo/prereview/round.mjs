@@ -21,7 +21,8 @@ import { SKILL_ROOT, SCRIPTS, MODES, run, runScript, runScriptAsync, readJson, w
 import { decideGate, buildSignoffPayload, buildGatePushback, toProtectedDispatch, withProtectedAuthorNotice, toSignoffReleaseArgs, toAutoReleaseNotice, toAutoReleaseCloseComment, dropStaleProtectedNotice, withProtectedGateRetry, toStaleMergeReadyReason, STATUS_LABELS, toClosedStatusLabelRemovals } from '../lib/gates.mjs';
 import { fetchCodeScanFacts, toCodeScanGate, toCodeScanWakeState, toCodeScanWake, toCodeScanSweepSet, toCodeScanRecord } from '../lib/code-scan.mjs';
 import { inBusinessWindow } from '../lib/health.mjs';
-import { loadHandoffMode, readHandoffFacts } from '../lib/handoff.mjs';
+import { loadHandoffMode, loadRepoHandoff } from '../lib/handoff.mjs';
+import { loadRepoProfile, ownsLabel } from '../lib/repo-profile.mjs';
 import { toKeyStatus, toKeyStatusReason } from '../lib/key-status.mjs';
 import { previousFromResult, splitDiffByFile } from '../lib/scope.mjs';
 import { loadTaskIssueMode, readTaskIssue, toAutoTaskIssue, isAutoTaskIssue, AUTO_LINK_MARKER } from '../lib/task-issue.mjs';
@@ -139,7 +140,8 @@ const LOGGED_ONCE = new Set();
 
 function setupEnv(config) {
   const env = { ...process.env, REVIEW_PR_REPO_ROOT: config.repoRoot, REVIEW_PR_STATE_DIR: config.stateDir };
-  if (config.rulesFile) env.REVIEW_PR_RULES_FILE = config.rulesFile;
+  env.REVIEW_PR_TARGET_REPO = config.targetRepo;
+  if (config.profile?.rulesFile) env.REVIEW_PR_RULES_FILE = config.profile.rulesFile;
   else delete env.REVIEW_PR_RULES_FILE;
   // Mini 的 gh 经 GitHub App 分流:查询里有 viewer 或 headRepository 的读请求会整条交给 PraiseZhu。
   // viewerLogin(审查账号,即 gh 登录的账号)让 context 不再查 viewer;open PR 快照不读 fork 名(MIVO-PATCH app-readable-snapshot)。
@@ -206,7 +208,7 @@ const ghRead = (args, options = {}) => run('gh', args, { cwd: CONFIG.repoRoot, e
 const stateFile = (name) => join(CONFIG.stateDir, 'mivo', name);
 // 审查熔断配置(#209):规则文件里的 convergeFuse;填错在启动时报错(main 里先读一次)。
 let FUSE_CONFIG = null;
-const fuseConfig = () => (FUSE_CONFIG ??= loadFuseConfig(CONFIG.rulesFile || join(SKILL_ROOT, 'review-pr', 'config', 'pr-rules.json')));
+const fuseConfig = () => (FUSE_CONFIG ??= loadFuseConfig(CONFIG.profile.rulesFile));
 
 // ── 本机记录:每个 PR 的服务器审查记录、每日派发账本、额度暂停、部署暂停 ─────
 function loadStore() { return readJson(stateFile('reviews.json'), { version: 1, prs: {} }); }
@@ -540,14 +542,15 @@ function sweepClosedPrLabels() {
     if (Date.now() - (Date.parse(readJson(file, {})?.at) || 0) < CLOSED_LABEL_SWEEP_EVERY_MS) return;
     const items = new Map();
     const readErrors = [];
-    for (const label of STATUS_LABELS) {
+    const managed = STATUS_LABELS.filter((label) => ownsLabel(CONFIG.profile, label));
+    for (const label of managed) {
       const found = ghRead(['api', '--method', 'GET', `repos/${CONFIG.targetRepo}/issues`, '-f', 'state=closed', '-f', `labels=${label}`, '-f', 'per_page=100'], { allowFail: true });
       if (!found.ok) { readErrors.push(`${label}:${found.stderr.trim().slice(0, 120)}`); continue; }
       for (const item of JSON.parse(found.stdout)) items.set(item?.number, item);
     }
     const removed = [];
     const failed = [...readErrors];
-    for (const { pr, labels } of toClosedStatusLabelRemovals([...items.values()])) {
+    for (const { pr, labels } of toClosedStatusLabelRemovals([...items.values()], managed)) {
       for (const label of labels) {
         const r = run('gh', ['api', '--method', 'DELETE', `repos/${CONFIG.targetRepo}/issues/${pr}/labels/${encodeURIComponent(label)}`],
           { cwd: CONFIG.repoRoot, env: ENV, allowFail: true });
@@ -631,6 +634,7 @@ function roundStateKey() {
 // ── 一轮 ────────────────────────────────────────────────────────────────────
 async function main() {
   CONFIG = loadConfig();
+  CONFIG.profile = loadRepoProfile(CONFIG.targetRepo, { rulesFile: CONFIG.rulesFile, featuresFile: process.env.MIVO_REVIEW_FEATURES_FILE });
   mkdirSync(CONFIG.logDir, { recursive: true });
   mkdirSync(join(CONFIG.stateDir, 'mivo'), { recursive: true });
   ENV = setupEnv(CONFIG);
@@ -1190,9 +1194,9 @@ async function handleTask(ctx, task) {
   try { await remindRosterGap(task, live); } catch (error) { log('roster-check-error', { pr: task.pr, error: String(error?.message ?? error).slice(0, 200) }); }
   const bindings = ['--lock-token', token, '--expected-head', task.head, '--expected-authority-digest', authorityDigest];
   // 作者交接(lib/handoff.mjs):开关 off 时不读,判门与改动前完全一致。
-  const handoffMode = loadHandoffMode(process.env.MIVO_REVIEW_FEATURES_FILE || join(SKILL_ROOT, 'mivo', 'config', 'review-features.json'));
-  live.mivoHandoff = { featureMode: handoffMode.mode,
-    facts: handoffMode.mode === 'off' ? null : readHandoffFacts({ repo: CONFIG.targetRepo, head: task.head, ghFn: (args) => ghRead(args, { allowFail: true }) }) };
+  const handoffMode = loadHandoffMode(CONFIG.profile.featuresFile);
+  live.mivoHandoff = loadRepoHandoff({ profile: CONFIG.profile, featureMode: handoffMode.mode, body: live.meta?.body,
+    head: task.head, ghFn: (args) => ghRead(args, { allowFail: true }) });
   const decision = decideGate(live);
   const result = { outcome: decision.outcome, reason: decision.reason, errors: [], warnings: [], gate: { stage: decision.stage, actions: decision.actions } };
   if (handoffMode.warning) result.warnings.push(handoffMode.warning);
@@ -1241,10 +1245,8 @@ async function handleTask(ctx, task) {
 // 判「读不到」(读取失败、「任务 issue：」行指向 PR 或不存在)或有缺口时这一轮不开、记 warning,下一次判门再试。
 // 开 issue、发评论、读取都走 App(vendor 分类器:issue create / pr comment 为 app-write);不改 PR 正文(App 写白名单外,只能走个人令牌)。
 // 带本 PR 标记的开着的自动 issue 已有时复用、只补评论;dry-run 只记 dryRunActions。
-const AUTO_ISSUE_FEATURES_FILE = () => process.env.MIVO_REVIEW_FEATURES_FILE || join(SKILL_ROOT, 'mivo', 'config', 'review-features.json');
-
 function ensureTaskIssue(ctx, task, live, result) {
-  const features = loadTaskIssueMode(AUTO_ISSUE_FEATURES_FILE());
+  const features = loadTaskIssueMode(CONFIG.profile.featuresFile);
   const cfg = features.autoIssue;
   if (features.mode === 'off' || cfg.mode !== 'enforce') return;
   if (cfg.exemptHeadPrefixes.some((prefix) => String(live.meta?.headRefName ?? '').startsWith(prefix))) return;
@@ -1660,6 +1662,7 @@ function syncDisplayLabels(live, task, result) {
 //   - 代码扫描 / 质量门稳定不通过(CodeQL neutral / failure,2026-10-18 #1025):只在前两类都没发现问题时才读一次
 //     (规则按 base 缓存 30 分钟,head 上的 check run 一次 REST,不碰 GraphQL);进行中、缺失、读不到不摘,避免来回加摘。
 function dropStaleMergeReady(live, task, result, decision) {
+  if (!ownsLabel(CONFIG.profile, MERGE_READY_LABEL)) return;
   if (!(live.meta?.labels ?? []).includes(MERGE_READY_LABEL)) return;
   const record = loadStore().prs[task.pr];
   const headMatches = record?.cleanHead === task.head;
@@ -1679,7 +1682,7 @@ function dropStaleMergeReady(live, task, result, decision) {
 // 草稿编号来自 pre-check 候选名单的 skipped / admit-candidates 已读的快照(draftPrs)。摘成功后下一轮 issue 列表里就没有该标签,不会重复 DELETE;
 // 404 视为已摘;其它失败只记 merge-ready-drop-failed,不影响别的 PR 和接单。只在 live 模式。
 function dropDraftMergeReady(openIssues, draftPrs) {
-  if (CONFIG.mode !== 'live' || FENCED) return;
+  if (CONFIG.mode !== 'live' || FENCED || !ownsLabel(CONFIG.profile, MERGE_READY_LABEL)) return;
   try {
     for (const pr of toDraftMergeReadyPrs({ issues: openIssues, draftPrs, label: MERGE_READY_LABEL })) {
       const r = run('gh', ['api', '--method', 'DELETE', `repos/${CONFIG.targetRepo}/issues/${pr}/labels/${encodeURIComponent(MERGE_READY_LABEL)}`],
@@ -1719,7 +1722,7 @@ function readCodeScanGate(task) {
 // check 读不到按「没写成功」处理:最多多派一次服务器复核,服务器写 check 是幂等的。
 // [MIVO-PATCH gate-bases] 检查名按任务的目标分支取(门禁分支为 review-pr (integration)),与服务器写检查同一个函数。
 function gateBases() {
-  GATE_BASES ??= loadGateBases(CONFIG.rulesFile || join(SKILL_ROOT, 'review-pr', 'config', 'pr-rules.json'));
+  GATE_BASES ??= loadGateBases(CONFIG.profile.rulesFile);
   return GATE_BASES;
 }
 function reviewCheckName(task) {
@@ -2271,7 +2274,7 @@ function writeTaskResult(ctx, task, result, { raw = false } = {}) {
 }
 
 main().catch((error) => {
-  log('round-error', { error: error.message });
+  if (ENV) log('round-error', { error: error.message });
   console.error(`[prereview] ${error.message}`);
   process.exitCode = 1;
 });

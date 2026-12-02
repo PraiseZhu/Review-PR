@@ -3,6 +3,7 @@
 // 只在稳定不通过(neutral / failure)时摘,进行中 / 缺失 / 读不到不摘(避免来回加摘);规则按 base 缓存,check run 一次 REST。
 // 做法同 round-rolling.test.mjs:从 round.mjs 源码抽出具名函数,放进 vm,gh / 文件 / 日志用替身;判据函数用真的。
 import test from 'node:test';
+import { LEGACY_PROFILE, ownsLabel } from '../lib/repo-profile.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
@@ -39,7 +40,7 @@ function makeWorld({ rules = [SCAN_RULE], rulesStatus = 'ok', runs = [check()], 
   };
   const sandbox = {
     toStaleMergeReadyReason, fetchCodeScanFacts, toCodeScanGate, MERGE_READY_LABEL: LABEL, encodeURIComponent, Date,
-    CONFIG: { targetRepo: 'o/r', repoRoot: '/repo' }, ENV: {},
+    CONFIG: { targetRepo: 'o/r', repoRoot: '/repo', profile: LEGACY_PROFILE }, ENV: {}, ownsLabel,
     loadStore: () => ({ prs: { 7: { cleanHead } } }),
     stateFile: (name) => `/state/mivo/${name}`,
     readJson: (file, fallback) => (files.has(file) ? structuredClone(files.get(file)) : fallback),

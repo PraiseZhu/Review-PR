@@ -20,7 +20,7 @@ test('读不到作业开始时间:codex 阶段不启动模型,publish 记 error 
     mkdirSync(join(work, 'repo'), { recursive: true });
     writeFileSync(join(work, 'input', 'context.json'), JSON.stringify({ pr: 7, meta: {} }));
     writeFileSync(join(work, 'input', 'pr.diff'), '');
-    const input = { targetRepo: 'o/r', workflowRepo: 'o/r', pr: 7, head: SHA, base: SHA, tier: 'heavy', prevRunId: '', roundId: 'round-12345678',
+    const input = { targetRepo: 'xindong/mivo-canvas-plugin', workflowRepo: 'xindong/mivo-canvas-plugin', pr: 7, head: SHA, base: SHA, tier: 'heavy', prevRunId: '', roundId: 'round-12345678',
       attempt: 1, mode: 'dry-run', action: 'review', skillSha: SHA, runId: '1', runUrl: '' };
     writeFileSync(join(work, 'state.json'), JSON.stringify({ version: 1, input, phase: 'prepared', tier: 'heavy', warnings: [], errors: [],
       jobStart: { at: null, from: null, error: '读不到作业开始时间:HTTP 502' },

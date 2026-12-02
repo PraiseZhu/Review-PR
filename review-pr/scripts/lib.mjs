@@ -113,10 +113,25 @@ export function releaseLockOwned(token) {
   return { released: true, alreadyAbsent: false, notOwner: false };
 }
 
-/** 读取 Skill 私有规则；允许安装方用环境变量覆盖配置文件。 */
+export function readRepoProfile(repo, root = join(SKILL_ROOT, '..'), inherited = new Set()) {
+  if (!/^[a-z\d-]+\/[a-z\d_.-]+$/i.test(repo ?? '')) throw new Error(`无审查仓档案:${repo}`);
+  const key = repo.toLowerCase();
+  if (inherited.has(key)) throw new Error(`审查仓档案循环引用:${repo}`);
+  const path = join(root, 'review-pr', 'config', 'repos', key.replace('/', '__'), 'profile.json');
+  let profile;
+  try { profile = JSON.parse(readFileSync(path, 'utf8')); } catch (error) {
+    throw new Error(`无法加载目标仓 ${repo} 的审查档案:${error.code ?? error.message}`, { cause: error });
+  }
+  const { extends: parent, ...fields } = profile;
+  return { ...(parent ? readRepoProfile(parent, root, new Set([...inherited, key])) : {}), ...fields, repo };
+}
+
+/** 读取 Skill 私有规则；没有目标仓绑定时保留交互式 skill 的通用配置。 */
 export function loadRules() {
+  const profile = process.env.REVIEW_PR_TARGET_REPO ? readRepoProfile(process.env.REVIEW_PR_TARGET_REPO) : null;
   const rulesFile = resolve(
-    process.env.REVIEW_PR_RULES_FILE || join(SKILL_ROOT, 'config', 'pr-rules.json'),
+    ((!profile || profile.allowOverrides) && process.env.REVIEW_PR_RULES_FILE)
+      || (profile ? join(SKILL_ROOT, '..', profile.rulesFile) : join(SKILL_ROOT, 'config', 'pr-rules.json')),
   );
   const rules = JSON.parse(readFileSync(rulesFile, 'utf8'));
   const legacyKeys = ['maintainers', 'approvalExemptAuthors'].filter((key) =>
@@ -131,7 +146,36 @@ export function loadRules() {
   rules.reviewerApps = normalizeReviewerApps(rules.reviewerApps);
   // [MIVO-PATCH bot-author-alias] bot 作者 → 它代表的维护者。只在判断 PR 作者时由调用方显式传入,缺省 {},旧配置行为不变。
   rules.botAuthorAliases = Object.fromEntries(normalizeBotAuthorAliases(rules.botAuthorAliases));
+  if (profile) {
+    rules.externalLabels = profile.externalLabels;
+    rules.handoffScopes = profile.handoffScopes;
+  }
   return rules;
+}
+
+export function profileBodyLines(body) {
+  let fence;
+  const plain = [];
+  for (const line of String(body ?? '').replace(/<!--[\s\S]*?(?:-->|$)/g, '').split(/\r?\n/)) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (marker && (!fence || (marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()))) {
+      fence = fence ? null : marker[1];
+      continue;
+    }
+    if (!fence && !/^(?: {4}|\t| {0,3}>)/.test(line)) plain.push(line);
+  }
+  return plain;
+}
+
+export function profileFormatSections(body, headings) {
+  const sections = new Map();
+  let current;
+  for (const line of profileBodyLines(body)) {
+    const heading = /^## (.+?)\s*$/.exec(line);
+    if (heading) { current = heading[1]; sections.set(current, false); }
+    else if (current && line.trim()) sections.set(current, true);
+  }
+  return Object.fromEntries(headings.map((heading) => [heading, sections.get(heading) === true]));
 }
 
 /**
@@ -3065,11 +3109,12 @@ export const DISPLAY_LARGE_DIFF_LINES_DEFAULT = 800;
 export function loadDisplayLabelConfig(rules = {}) {
   const cfg = rules.statusLabels ?? {};
   const overrides = cfg.labels ?? {};
+  const external = new Set(rules.externalLabels ?? []);
   const registry = {};
   const disabled = [];
   for (const [name, base] of Object.entries(DISPLAY_LABELS)) {
     const o = overrides[name] ?? {};
-    if (o.enabled === false) { disabled.push(name); continue; }
+    if (o.enabled === false || external.has(name)) { disabled.push(name); continue; }
     registry[name] = {
       group: base.group,
       color: (o.color ?? base.color).replace(/^#/, ''),
