@@ -12,6 +12,7 @@ import { afterEach, beforeAll, describe, expect, test } from './test-assertions.
 import { DEFAULT_TOKEN_PERMISSIONS, permissionsKey, WRITE_CATEGORIES, WRITE_CATEGORY_PERMISSIONS } from './app-token.mjs'
 import { GATE_DEFAULTS } from './user-gate.mjs'
 import { appEnv, fallbackCause, loadConfig, runRouter, toWrittenExit, userEnv, writeBuffered, writesDisabled } from './gh-app-router.mjs'
+import { REVIEW_ADD_ARGS, REVIEW_ADMIN_ARGS, REVIEW_REMOVE_ARGS, REVIEW_REPO, REVIEW_ROUTES } from './review-repo-fixtures.mjs'
 
 const ROUTER_DIR = dirname(fileURLToPath(import.meta.url))
 const posixTest = test.skipIf(process.platform === 'win32')
@@ -68,7 +69,7 @@ process.exitCode = side.code ?? 0
 `
 
 // shareWith：与另一个 App 共用同一个 root（共用假 gh、场景、调用记录和 pz-slots 父目录），模拟 ~/mivo-gh-router 下并列的几个 App 目录。
-function makeApp({ keyMode = 0o600, config = true, token = true, scenario = {}, userGate, routes, writePermissions, writeTokens = [], shareWith, name = 'praisebuild' } = {}) {
+function makeApp({ keyMode = 0o600, config = true, token = true, scenario = {}, userGate, routes, writePermissions, writeTokens = [], repos = [REPO], shareWith, name = 'praisebuild' } = {}) {
   const root = shareWith ? shareWith.root : realpathSync(mkdtempSync(join(tmpdir(), 'gh-router-')))
   if (!shareWith) roots.push(root)
   const appDir = join(root, name)
@@ -89,7 +90,7 @@ function makeApp({ keyMode = 0o600, config = true, token = true, scenario = {}, 
 
   const cfg = {
     schemaVersion: 1, app: 'praisebuild', appId: 1234, installationId: 5678, keyPath,
-    realGh: join(root, 'fake', 'gh'), repos: [REPO],
+    realGh: join(root, 'fake', 'gh'), repos,
     ...(userGate ? { userGate } : {}),
     ...(routes === undefined ? {} : { routes }),
     ...(writePermissions === undefined ? {} : { writePermissions }),
@@ -156,6 +157,29 @@ function makeApp({ keyMode = 0o600, config = true, token = true, scenario = {}, 
   }
   return { root, appDir, stateDir, keyPath, run, runAsync, calls, logs, spans, setScenario, baseEnv }
 }
+
+posixTest('#268: 新仓的 App 令牌不可用或 HTTP 403 时，三条调用均报错且不回落个人 gh', () => {
+  const options = { repos: [REPO, REVIEW_REPO], routes: REVIEW_ROUTES, writeTokens: ['issues'] }
+  const unavailable = makeApp({ ...options, keyMode: 0o644 })
+  const denied = makeApp({ ...options, scenario: {
+    app: { stderr: 'gh: Resource not accessible by integration (HTTP 403)\n', code: 1 },
+    user: { stdout: 'personal-gh-would-have-succeeded', code: 0 },
+  } })
+  for (const argv of [REVIEW_ADMIN_ARGS, REVIEW_ADD_ARGS, REVIEW_REMOVE_ARGS]) {
+    let result = unavailable.run(argv)
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('key_permissions')
+    expect(result.stderr).toContain('没有改用 PraiseZhu')
+    result = denied.run(argv)
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain('HTTP 403')
+    expect(result.stderr).toContain('没有改用 PraiseZhu')
+  }
+  expect(unavailable.calls()).toEqual([])
+  expect(denied.calls().map(({ argv, ghToken }) => [argv, ghToken])).toEqual([
+    [REVIEW_ADMIN_ARGS, APP_TOKEN], [REVIEW_ADD_ARGS, writeTokenFor('issues')], [REVIEW_REMOVE_ARGS, writeTokenFor('issues')],
+  ])
+}, 20000)
 
 // 同一时刻最多几个在跑；起止同一毫秒时先算结束（保守不会低估重叠的反方向：只会少数一个）。
 const peakOverlap = (spans) => {

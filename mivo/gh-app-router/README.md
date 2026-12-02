@@ -137,6 +137,8 @@
 
 ### 自动回落
 
+新仓 `xindong/cindy-mivo-plugin` 的三条命令例外：分页列 admin、给 PR 加与撤 `mivo-review:merge-ready`。在 PraiseBuild 目录，读用已有的 `adminRead`，写用 `writes` 和 `issues` 类令牌。拿不到令牌或 App 拒绝时直接报错，不换成 PraiseZhu。仓级建标仍由服务器用自己的 PraiseBuild 发布凭据执行，本包装器没有新增该写路由。
+
 App 那次失败，且 stderr（`gh api` 还看 stdout）里是下面这些，就用 PraiseZhu **重试一次**，调用方只看到 PraiseZhu 的输出：
 
 - `Resource not accessible by integration`、`(HTTP 403)`、状态行 403（含 `routes` 开关打开但权限还没授到的端点）；
@@ -192,7 +194,9 @@ PraiseZhu 是同一个账号，三个 App 目录的 `gh` 共用它的突发并�
 
 ## 部署（Mini）
 
-每个 App 一个目录，各带一份代码副本（可以先在一个 App 上换新版本试，不影响另外两个）：
+换仓时由 #265 在用户批准的迁移窗口安装。先暂停使用这些包装器的任务，再把三个 App 更新到同一个 Review-PR 提交；安装本身不改配置、不动私钥、不重启服务。
+
+每个 App 一个目录，各带一份代码副本：
 
 ```
 ~/mivo-gh-router/
@@ -210,16 +214,77 @@ PraiseZhu 是同一个账号，三个 App 目录的 `gh` 共用它的突发并�
   praisewatch/             ← 以后发现器用，同上
 ```
 
-1. 选定一个提交，把本目录拷过去，并写下提交号：
+1. 在 Review-PR 仓库根目录用 POSIX shell 执行。把 `<批准的提交>` 和 `<迁移编号>` 换成实际值。先备份三个 App 的代码和 `VERSION`，再安装；只接触列出的文件，不用 `rsync --delete`：
 
    ```sh
-   rsync -a --delete --exclude '*.test.mjs' --exclude config.json --exclude state/ --exclude DISABLED --exclude WRITES_DISABLED --exclude '_bak-*' \
-     scripts/ops/gh-app-router/ ~/mivo-gh-router/<app>/
-   git rev-parse HEAD > ~/mivo-gh-router/<app>/VERSION
-   chmod 700 ~/mivo-gh-router/<app>
+   set -eu
+   release=$(git rev-parse --verify '<批准的提交>^{commit}')
+   rollout='<迁移编号>'
+   case "$rollout" in ''|*[!a-zA-Z0-9_-]*) exit 1;; esac
+   root="$HOME/mivo-gh-router"
+   apps='praisebuild praisewatch praisetriage'
+   files='gh-app-router.mjs classify.mjs app-token.mjs user-gate.mjs README.md bin/gh'
+   stage=$(mktemp -d "$root/.stage-router.XXXXXXXX")
+   for file in $files; do
+     mkdir -p "$stage/$(dirname "$file")"
+     git show "$release:mivo/gh-app-router/$file" > "$stage/$file"
+   done
+   for app in $apps; do
+     dest="$root/$app"
+     test -x "$dest/bin/gh"
+     test -f "$dest/VERSION"
+     mkdir "$dest/_bak-$rollout"
+     for file in $files VERSION; do
+       mkdir -p "$dest/_bak-$rollout/$(dirname "$file")"
+       cp -p "$dest/$file" "$dest/_bak-$rollout/$file"
+     done
+   done
+   for app in $apps; do
+     dest="$root/$app"
+     for file in $files; do
+       mode=644; [ "$file" != bin/gh ] || mode=755
+       install -m "$mode" "$stage/$file" "$dest/$file.next"
+       mv "$dest/$file.next" "$dest/$file"
+     done
+   done
+   for app in $apps; do
+     dest="$root/$app"
+     for file in $files; do cmp "$stage/$file" "$dest/$file"; done
+     test -x "$dest/bin/gh"
+   done
+   for app in $apps; do
+     printf '%s\n' "$release" > "$root/$app/VERSION.next"
+     mv "$root/$app/VERSION.next" "$root/$app/VERSION"
+     test "$(cat "$root/$app/VERSION")" = "$release"
+     printf '%s %s\n' "$app" "$release"
+   done
+   for file in $files; do rm "$stage/$file"; done
+   rmdir "$stage/bin" "$stage"
    ```
 
-   三个目录（praisebuild、praisewatch、praisetriage）都用这条命令更新，且**必须带 `--exclude '_bak-*'`**（还要带 `--exclude WRITES_DISABLED`，免得 `--delete` 把已放好的写回滚开关删掉）：目录里的 `_bak-*` 是部署前留的备份，不排除的话 `--delete` 会把它们删掉。每个目录自己的 `config.json` 不动。三个目录用同一个提交，`VERSION` 里是同一个值。
+   独立核对时，逐个 App 读取 `VERSION` 确认是批准的提交，并对六个文件逐个执行 `git show "$release:mivo/gh-app-router/$file" | cmp - "$root/$app/$file"`，同时检查 `bin/gh` 可执行。只核对 `VERSION` 不足以验证安装。
+
+   安装失败或自测不过时，先不要恢复任务。若还在备份阶段、没有开始覆盖，无需恢复代码；若已开始覆盖，用同一组变量从三个 App 各自的备份恢复代码和版本：
+
+   ```sh
+   for app in $apps; do
+     dest="$root/$app"
+     backup="$dest/_bak-$rollout"
+     for file in $files VERSION; do test -f "$backup/$file"; done
+   done
+   for app in $apps; do
+     dest="$root/$app"
+     backup="$dest/_bak-$rollout"
+     for file in $files VERSION; do
+       cp -p "$backup/$file" "$dest/$file.next"
+       mv "$dest/$file.next" "$dest/$file"
+       cmp "$backup/$file" "$dest/$file"
+     done
+     test -x "$dest/bin/gh"
+   done
+   ```
+
+   若 #265 已切换仓配置，先按它的回滚步骤还原仓配置，再恢复旧版分流；不要在新仓自动化仍运行时用旧版分流或全局停用开关代替回滚。已正常配置的 Mini 跳到自检；下面两步只适用于首次配置。
 
 2. 把 App 私钥放到 `~/.config/mivo-github-apps/<app>.pem`，权限 600、属主是自己。
 
@@ -241,7 +306,7 @@ PraiseZhu 是同一个账号，三个 App 目录的 `gh` 共用它的突发并�
 
    `userGate` 可选，写法见上面「PraiseZhu 出口」一节；三个 App 目录写同一个 `maxConcurrent`。
 
-   **`routes` 开关只在 praisebuild 打开**（praisetriage、praisewatch 不动）。只保留 `adminRead` / `secretsRead` 两个；合并状态类读（`mergeStateStatus` / `mergeable_state`）按调用者算，**不设开关**，写什么都不影响，永远走 PraiseZhu。
+   **`routes` 开关只在 praisebuild 打开**（praisetriage、praisewatch 不动）。只认 `adminRead`、`secretsRead`、`writes`；合并状态类读（`mergeStateStatus` / `mergeable_state`）按调用者算，永远走 PraiseZhu。
 
    - `adminRead` / `secretsRead`：**要等用户在 GitHub 上授权对应的只读权限之后才改 `config.json`**，顺序不能反：
      1. 用户在 GitHub 上给 PraiseBuild 这个 App 加 Administration（只读）/ Secrets（只读）权限，组织 owner 在安装页批准。没有这一步不要往下做。
@@ -260,6 +325,17 @@ PraiseZhu 是同一个账号，三个 App 目录的 `gh` 共用它的突发并�
    每个 App 自己的 App ID / Installation ID 以 GitHub 上该 App 的设置页为准。
 
 4. 自检（`GH_APP_ROUTER_EXPLAIN=1` 只打印分流决定，不起 `gh`、不换令牌）：
+
+   #265 切新仓前，在 PraiseBuild 安装范围和 `repos` 都包含新仓，`routes.adminRead` / `routes.writes` 已打开，`tokenPermissions` 含 `administration: read`，`issues` 写类别可用，并且没有启用停用开关时，跑以下分类。`adminRead` 要看到 `app` / `rest_admin_read`；两次标签分类要看到 `app-write` / `issues`，三条的 `app` 字段都必须是 `praisebuild`。只分类不验证真实授权；真实请求由 #265 的 SC7 验收，任一失败都不要恢复新仓任务。
+
+   ```sh
+   gh_router="$HOME/mivo-gh-router/praisebuild/bin/gh"
+   repo=xindong/cindy-mivo-plugin
+   pr=7  # 分类占位，不访问这个 PR
+   GH_APP_ROUTER_EXPLAIN=1 "$gh_router" api --method GET --paginate --slurp "repos/$repo/collaborators" -f affiliation=all -f permission=admin -f per_page=100
+   GH_APP_ROUTER_EXPLAIN=1 "$gh_router" api --method POST "repos/$repo/issues/$pr/labels" -f 'labels[]=mivo-review:merge-ready'
+   GH_APP_ROUTER_EXPLAIN=1 "$gh_router" api --method DELETE "repos/$repo/issues/$pr/labels/mivo-review%3Amerge-ready"
+   ```
 
    ```sh
    GH_APP_ROUTER_EXPLAIN=1 ~/mivo-gh-router/praisebuild/bin/gh api 'repos/xindong/mivo-canvas-plugin/pulls?per_page=1'   # route: app
@@ -364,7 +440,7 @@ jq -r 'select(.route=="app>user") | .reason' ~/mivo-gh-router/praisebuild/state/
 ## 开发
 
 ```sh
-npm run test:unit -- scripts/ops/gh-app-router
+node --test "mivo/gh-app-router/*.test.mjs"
 ```
 
 测试里的私钥运行时现生成，假令牌都带 `FAKEKEY`，不提交 PEM、JWT 或 `ghs_` 形态的字面量。`bin/gh` 在 git 里必须是 `100755`（`git add --chmod=+x`）。本目录文件只能互相 import 和用 node 内置模块，因为部署是整份拷走。

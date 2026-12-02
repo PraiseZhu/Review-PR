@@ -52,15 +52,15 @@ function setup(extra = {}) {
 const ENABLED = { REVIEW_PR_READ_TOKEN: 'app-token', REVIEW_PR_READ_REPOS: 'o/r', REVIEW_PR_GH_ROUTE_LOG: ROUTE_LOG };
 const READ_QUERY = 'query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){number}}}';
 
-// 搬运基准:xindong/mivo-canvas-plugin scripts/ops/gh-app-router/classify.mjs @ e1b1f040f(#1867 合入提交,PR #1868)。
-const VENDOR_COMMIT = 'e1b1f040fabf90ac6c8d134b133904463a4a6214';
-const VENDOR_SHA256 = 'e2b7ab94747656fd96c0745ab3f08b3196f86efba1ba1f52e99842685ee3a114';
-test('搬运的分类器与插件仓原文一致(去掉 4 行来源说明后的 sha256),来源说明写的提交和 sha256 同步', () => {
+const VENDOR_SOURCE = 'mivo/gh-app-router/classify.mjs';
+test('vendor 分类器与本仓真源逐字一致(忽略各自来源说明)', () => {
   const file = fileURLToPath(new URL('./vendor/gh-app-classify.mjs', import.meta.url));
   const lines = readFileSync(file, 'utf8').split('\n');
   const body = lines.slice(4).join('\n');
-  assert.equal(createHash('sha256').update(body).digest('hex'), VENDOR_SHA256);
-  assert.ok(lines[1].includes(`@ ${VENDOR_COMMIT}`) && lines[1].includes(`sha256 ${VENDOR_SHA256}`), `来源说明要写 ${VENDOR_COMMIT} 和原文 sha256: ${lines[1]}`);
+  const source = readFileSync(new URL('../../mivo/gh-app-router/classify.mjs', import.meta.url), 'utf8');
+  assert.equal(body, source.slice(source.indexOf('\n') + 1));
+  assert.ok(lines[1].includes(VENDOR_SOURCE));
+  assert.ok(lines[1].includes('sha256 ' + createHash('sha256').update(body).digest('hex')));
 });
 
 test('服务器认的开关是 vendor 分类器 routes 开关里的读开关子集:vendor 多出新开关时要先决定服务器认不认,writes 不认', async () => {

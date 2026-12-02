@@ -983,6 +983,10 @@ test('清单 schema:三个扫描根、分类器来源 hash、路由上下文', (
   assert.equal(inventory.schemaVersion, 1);
   assert.deepEqual(inventory.roots, ROOTS);
   const body = readFileSync(join(REPO_ROOT, 'review-pr/scripts/vendor/gh-app-classify.mjs'), 'utf8').split('\n').slice(4).join('\n');
+  assert.equal(inventory.classifier.repo, 'PraiseZhu/Review-PR');
+  assert.equal(inventory.classifier.path, 'mivo/gh-app-router/classify.mjs');
+  const source = readFileSync(join(REPO_ROOT, inventory.classifier.path), 'utf8').split('\n').slice(1).join('\n');
+  assert.equal(body, source, 'vendor 应与本仓分流器的分类正文逐字一致');
   assert.equal(createHash('sha256').update(body).digest('hex'), inventory.classifier.sha256, '清单记录的分类器 sha256 要与 vendor 一致');
   assert.match(inventory.classifier.commit, /^[0-9a-f]{40}$/);
   assert.deepEqual(inventory.routingContext.repos, ROUTING_REPOS);
@@ -991,7 +995,7 @@ test('清单 schema:三个扫描根、分类器来源 hash、路由上下文', (
   // 服务器读 wrapper 只认读开关:writes 不在其中,守卫算 serverRoute 用的开关也只给这两个
   assert.deepEqual(Object.keys(SERVER_READ_ROUTES), READ_ROUTE_SWITCHES);
   assert.ok(READ_ROUTE_SWITCHES.every((key) => ROUTE_SWITCHES.includes(key)) && !READ_ROUTE_SWITCHES.includes('writes'));
-  // 清单记录的分类器提交要与 vendor 文件头写的来源一致(搬运基准 #1867 合入提交 e1b1f040f)
+  // 清单和 vendor 文件头记录原样搬入的基线，当前内容按 sha256 核对。
   const header = readFileSync(join(REPO_ROOT, 'review-pr/scripts/vendor/gh-app-classify.mjs'), 'utf8').split('\n')[1];
   assert.ok(header.includes(`@ ${inventory.classifier.commit}`) && header.includes(`sha256 ${inventory.classifier.sha256}`), `vendor 文件头要写清单记录的提交和 sha256: ${header}`);
 });

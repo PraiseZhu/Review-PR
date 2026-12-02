@@ -377,6 +377,7 @@ export async function runRouter({
   const readFile = (p) => readFileSync(resolve(p), 'utf8')
 
   let decision = classify(argv, {
+    app: config.app,
     repos: config.repos,
     routes: { ...config.routes, writes: writesEnabled },
     env,
@@ -386,8 +387,14 @@ export async function runRouter({
   })
   // 白名单命中，但这一类写权限没在 writePermissions 里开 → 当作没命中，走 PraiseZhu。
   if (decision.route === APP_WRITE && config.writePermissions[decision.category] !== 'write') {
-    decision = { route: USER, reason: 'write_category_disabled', cmd: decision.cmd }
+    decision = { ...decision, route: USER, reason: 'write_category_disabled' }
   }
+  const stopAppOnly = (reason, category) => {
+    stderr.write(`gh-app-router: PraiseBuild 操作已停止（${reason}），没有改用 PraiseZhu\n`)
+    log(category ? 'app-write' : 'app', decision.cmd, reason, 1, category ? { category } : {})
+    return 1
+  }
+  if (decision.appOnly && decision.route === USER) return stopAppOnly(decision.reason, decision.category)
   if (explain) {
     const category = decision.category === undefined ? {} : { category: decision.category }
     stderr.write(`${JSON.stringify({ route: decision.route, reason: decision.reason, cmd: decision.cmd, ...category, app: config.app })}\n`)
@@ -416,6 +423,9 @@ export async function runRouter({
     } else if (cause === 'app_rate_limited') {
       reason = `app_write_rate_limited:${category}`
     }
+    if (decision.appOnly && (cause === 'app_denied' || cause === 'app_rate_limited')) {
+      stderr.write(`gh-app-router: PraiseBuild 写请求被拒绝（${cause}），没有改用 PraiseZhu\n`)
+    }
     const exit = toWrittenExit(await writeBuffered(stdout, stderr, r), r.code)
     log('app-write', decision.cmd, reason, exit, { category })
     return exit
@@ -433,6 +443,7 @@ export async function runRouter({
   // 4. App 路径：拿令牌失败 → 直通。
   const stateDir = join(appDir, 'state')
   const token = acquire({ config, stateDir, nowMs })
+  if (!token.ok && decision.appOnly) return stopAppOnly(`app_token_unavailable:${token.reason}`)
   if (!token.ok) return passthrough(config.realGh, decision.cmd, `fallback:token_unavailable:${token.reason}`, 'app>user', userGuard)
 
   const r = await spawnGh(config.realGh, argv, appEnv(env, token.token), stdinBuf, true, spawnImpl)
@@ -440,6 +451,12 @@ export async function runRouter({
   const cause = r.signaled ? null : fallbackCause(r, decision)
   if (cause) {
     if (cause === 'app_unauthorized') invalidateToken(stateDir)
+    if (decision.appOnly) {
+      stderr.write(`gh-app-router: PraiseBuild 读请求失败（${cause}），没有改用 PraiseZhu\n`)
+      const exit = toWrittenExit(await writeBuffered(stdout, stderr, r), r.code)
+      log('app', decision.cmd, cause, exit)
+      return exit
+    }
     // App 那次的 stdout/stderr 全部丢弃，调用方只看到 PraiseZhu 的结果。
     return passthrough(config.realGh, decision.cmd, `fallback:${cause}`, 'app>user', userGuard)
   }

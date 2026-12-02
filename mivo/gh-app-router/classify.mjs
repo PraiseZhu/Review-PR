@@ -29,6 +29,13 @@ const toApp = (reason, cmd) => ({ route: APP, reason, cmd })
 const toAppWrite = (reason, cmd, category) => ({ route: APP_WRITE, reason, cmd, category })
 
 const GITHUB_HOST = 'github.com'
+const NEW_REVIEW_REPO = 'xindong/cindy-mivo-plugin'
+const NEW_REVIEW_LABEL = 'mivo-review:merge-ready'
+const NEW_REVIEW_ADMIN_FIELDS = new Map([
+  ['affiliation', 'all'], ['permission', 'admin'], ['per_page', '100'],
+])
+const appOnly = (decision) => ({ ...decision, appOnly: true })
+const isPraiseBuildReviewRepo = (repo, ctx) => repo === NEW_REVIEW_REPO && ctx.app === 'praisebuild'
 
 // REST 子资源白名单：看不懂的子资源默认走 user。branches 故意不放（分支对象里的 protection 摘要随身份变化）。
 const DENY_SEGMENTS = new Set([
@@ -687,7 +694,7 @@ function classifyApi(argv, ctx) {
   const method = (explicit ?? (fields.length > 0 || hasInput ? 'POST' : 'GET')).toUpperCase()
   if (method !== 'GET') {
     // 写必须显式写出方法：`-f` 隐含的 POST 不放；白名单对不上就回到原来的 user 原因。
-    const write = explicit !== undefined && ctx.routes.writes ? classifyApiWrite(method, parsed, endpoint, ctx) : null
+    const write = explicit !== undefined ? classifyApiWrite(method, parsed, endpoint, ctx) : null
     return write ?? toUser(explicit === undefined ? 'fields_without_get' : 'write_method', cmd)
   }
   if (hasInput) return toUser('input_body', cmd)
@@ -702,6 +709,15 @@ function classifyApi(argv, ctx) {
   if (segs.length < 3) return toUser('unsafe_path', cmd)
   if (!ctx.repoSet.has(`${segs[1]}/${segs[2]}`)) return toUser('repo_not_allowlisted', cmd)
   if (segs.length === 3) return toUser('identity_endpoint', cmd) // 仓库对象带随调用者变化的 permissions
+  if (isPraiseBuildReviewRepo(segs.slice(1, 3).join('/'), ctx) && segs.length === 4 && segs[3] === 'collaborators'
+      && !endpoint.includes('?') && parsed.bools.has('paginate') && parsed.bools.has('slurp')
+      && !parsed.values.has('cache')) {
+    const query = toUniqueFields(toFieldEntries(parsed) ?? [])
+    if (query?.size === NEW_REVIEW_ADMIN_FIELDS.size
+        && [...NEW_REVIEW_ADMIN_FIELDS].every(([key, value]) => query.get(key) === value)) {
+      return appOnly(ctx.routes.adminRead ? toApp('rest_admin_read', cmd) : toUser('admin_read_disabled', cmd))
+    }
+  }
   if (isMetadataRead(segs.slice(3))) return toApp('rest_metadata', cmd)
   const switched = switchedRestReason(segs.slice(3), ctx.routes)
   if (switched) return toApp(switched, cmd)
@@ -935,15 +951,30 @@ function apiWriteBodyOk(kind, parsed, ctx) {
 }
 
 function classifyApiWrite(method, parsed, endpoint, ctx) {
+  if (!ctx.routes.writes && ctx.app !== 'praisebuild') return null
   if (endpoint.includes('?')) return null
   const split = parseRestSegments(endpoint)
   if (split.reason || split.slashAt.length > 0) return null
   const { segs, rawSegs } = split
   if (segs[0] !== 'repos' || segs.length < 4 || !ctx.repoSet.has(`${segs[1]}/${segs[2]}`)) return null
-  const hit = matchApiWriteEndpoint(method, segs.slice(3), rawSegs.slice(3))
-  if (!hit) return null
+  const tail = segs.slice(3)
+  const repo = segs.slice(1, 3).join('/')
   // 分页 / 缓存 / 预览头对写没有意义，出现就是看不懂。
   if (parsed.bools.has('paginate') || parsed.bools.has('slurp') || parsed.values.has('cache') || parsed.values.has('preview')) return null
+  if (isPraiseBuildReviewRepo(repo, ctx) && tail[0] === 'issues' && NUMBER_ARG.test(tail[1]) && tail[2] === 'labels') {
+    const fields = parsed.values.has('input') ? null : toFieldEntries(parsed)
+    const add = method === 'POST' && tail.length === 3 && fields?.length === 1
+      && fields[0][0] === 'labels[]' && fields[0][1] === NEW_REVIEW_LABEL
+    const remove = method === 'DELETE' && tail.length === 4 && rawSegs[6] === NEW_REVIEW_LABEL
+      && apiWriteBodyOk('none', parsed, ctx)
+    if (add || remove) {
+      const reason = add ? 'issue_labels_add' : 'issue_label_remove'
+      return appOnly(ctx.routes.writes ? toAppWrite(reason, 'api', 'issues') : toUser('writes_disabled', 'api'))
+    }
+  }
+  if (!ctx.routes.writes) return null
+  const hit = matchApiWriteEndpoint(method, tail, rawSegs.slice(3))
+  if (!hit) return null
   if (!apiWriteBodyOk(hit.body, parsed, ctx)) return null
   return toAppWrite(hit.reason, 'api', hit.category)
 }
@@ -1023,9 +1054,10 @@ function classifyRead(key, argv, ctx) {
 // entry
 const HELP_FIRST = new Set(['--version', '-v', 'version', 'help', '--help', '-h'])
 
-export function classify(argv, { repos = [], routes = {}, env = {}, stdinText = null, readFile, stdoutIsTTY = false } = {}) {
+export function classify(argv, { repos = [], routes = {}, env = {}, stdinText = null, readFile, stdoutIsTTY = false, app = 'praisebuild' } = {}) {
   argv = normalizeRootFlags(argv)
   const ctx = {
+    app,
     repoSet: new Set(repos.map((r) => r.toLowerCase())),
     routes: toRouteSwitches(routes),
     env,
