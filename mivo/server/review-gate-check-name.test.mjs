@@ -35,7 +35,7 @@ function makeRoot() {
   copyFileSync(join(SCRIPTS, '..', 'config', 'pr-rules.json'), join(root, 'review-pr', 'config', 'pr-rules.json'));
   const reviewRoot = join(SERVER_DIR, '..', '..', 'review-pr');
   cpSync(join(reviewRoot, 'config', 'repos'), join(root, 'review-pr', 'config', 'repos'), { recursive: true });
-  for (const file of ['lib.mjs', 'runtime-io.mjs']) copyFileSync(join(reviewRoot, 'scripts', file), join(root, 'review-pr', 'scripts', file));
+  for (const file of ['lib.mjs', 'runtime-io.mjs', 'repo-profile.mjs']) copyFileSync(join(reviewRoot, 'scripts', file), join(root, 'review-pr', 'scripts', file));
   writeFileSync(join(root, 'review-pr', 'scripts', 'finish-reviewed-pr.mjs'), `import { readFileSync, writeFileSync } from 'node:fs';
 const out = JSON.parse(readFileSync(process.env.STUB_FINISH, 'utf8'));
 writeFileSync(process.argv[process.argv.indexOf('--result-file') + 1], JSON.stringify(out));
@@ -45,6 +45,7 @@ console.log(JSON.stringify(out));
 console.log(readFileSync(process.env.STUB_PREMERGE, 'utf8'));
 process.exit(2);
 `);
+  writeFileSync(join(root, 'review-pr', 'scripts', 'context.mjs'), 'console.log(process.env.STUB_CONTEXT);\n');
   return root;
 }
 
@@ -57,8 +58,14 @@ const fs = require('node:fs');
 const args = process.argv.slice(2);
 let input = '';
 try { input = fs.readFileSync(0, 'utf8'); } catch {}
-fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, input, cwd: process.cwd() }) + '\\n');
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, input, cwd: process.cwd(), writer: process.env.GH_TOKEN === 'praisebuild-fixture' ? 'PraiseBuild' : 'other' }) + '\\n');
 if (args.includes('--paginate')) { process.stdout.write('[[]]'); process.exit(0); }
+if (args.at(-1) === 'repos/xindong/cindy-mivo-plugin/pulls/7') {
+  const readCount = fs.readFileSync(${JSON.stringify(log)}, 'utf8').split('repos/xindong/cindy-mivo-plugin/pulls/7').length - 1;
+  const moved = process.env.NEW_HEAD === 'before' || (process.env.NEW_HEAD === 'after' && readCount > 1);
+  process.stdout.write(JSON.stringify({ head: { sha: moved ? 'b'.repeat(40) : ${JSON.stringify(SHA)} }, state: 'open', labels: process.env.NEW_LABELED ? [{ name: 'mivo-review:merge-ready' }, { name: 'review:merge-ready' }] : [{ name: 'review:merge-ready' }] }));
+  process.exit(0);
+}
 if (args.includes('DELETE')) { process.stderr.write('HTTP 404 Label does not exist'); process.exit(1); }
 if (args.length === 4 && args[0] === 'api' && args[1] === '--method' && args[2] === 'GET' && args[3] === 'repos/xindong/mivo-canvas-plugin/pulls/7') {
   if (!process.env.GB_BASE_REF) { process.stderr.write('HTTP 404'); process.exit(1); }
@@ -119,6 +126,37 @@ function publish({ root, work }, gh, extraEnv = {}) {
   assert.equal(r.status, 0, r.stderr);
   return JSON.parse(readFileSync(join(work, 'out', 'result.json'), 'utf8'));
 }
+
+test('SC11/SC12:新仓 publish 只在放行后给当前 head 挂我方标签，变化或不通过则撤', async (t) => {
+  const repo = 'xindong/cindy-mivo-plugin';
+  for (const [name, expected] of Object.entries({
+    passed: ['review-only', true, false], blocked: ['merge-blocked', false, true],
+    failed: ['error', false, true], missingIdentity: ['review-only', false, false],
+    before: ['review-only', false, false], after: ['review-only', true, true],
+  })) await t.test(name, () => {
+    const env = setup({ verified: true, answer: name !== 'failed', baseRefName: 'main', input: { targetRepo: repo, workflowRepo: repo } });
+    try {
+      const gh = fakeGh(env.work);
+      const output = publish(env, gh, { GH_TOKEN: 'praisebuild-fixture', REVIEW_PR_VIEWER_LOGIN: name === 'missingIdentity' ? 'human' : 'praisebuild[bot]',
+        NEW_HEAD: name, NEW_LABELED: ['blocked', 'failed'].includes(name) ? '1' : '',
+        STUB_CONTEXT: JSON.stringify({ ok: true, meta: { state: 'OPEN', headRefOid: SHA, baseRefOid: SHA, baseRefName: 'main' }, signoff: { blocking: name === 'blocked' } }) });
+      const calls = gh.calls();
+      assert.equal(output.outcome, expected[0]);
+      const add = calls.find((call) => call.args.includes('labels[]=mivo-review:merge-ready'));
+      const remove = calls.find((call) => call.args.includes('DELETE') && call.args.includes('repos/' + repo + '/issues/7/labels/mivo-review%3Amerge-ready'));
+      assert.equal(Boolean(add), expected[1]);
+      assert.equal(Boolean(remove), expected[2]);
+      if (add) assert.equal(add.writer, 'PraiseBuild');
+      if (name === 'passed') assert.equal(output.mivo.mergeReadyHead, SHA);
+      else assert.equal(output.mivo.mergeReadyHead, undefined);
+      assert.ok(!calls.some((call) => call.args.some((arg) => ['labels[]=review:merge-ready', 'name=review:merge-ready', 'repos/' + repo + '/issues/7/labels/review%3Amerge-ready'].includes(arg))));
+      if (name === 'blocked') {
+        assert.equal(output.reviewClean, false);
+        assert.ok(!calls.some((call) => call.input.includes('"conclusion":"success"')));
+      }
+    } finally { rmSync(env.root, { recursive: true, force: true }); }
+  });
+});
 
 // 每个写检查的路径:名字 → 驱动方式。bases 的期望名由 expectName 计算。
 const PATHS = [

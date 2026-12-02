@@ -1,5 +1,5 @@
 {
-  "maintainerSource": "allowlist",
+  "maintainerSource": "repo-admins",
   "titleTypes": [
     "feat",
     "fix",
@@ -74,16 +74,6 @@
   "reviewerApps": [
     "praisebuild[bot]"
   ],
-  "botAuthorAliases": {
-    "_comment": "[MIVO-PATCH bot-author-alias] bot 作者 → 它代表的维护者(PraiseZhu/Review-PR#223)。名单里的 bot 开的 PR 与所代表维护者本人开的 PR 作者权限相同:免维护者确认门、改受保护路径按作者是维护者放行、免另一位维护者独立 Approve、界面证据门按其仓库权限判。只作用于 PR 作者;bot 的 Approve、「同意放行」等放行与审查判断不看本表,bot 仍不是维护者。别名目标不在维护者集合时不生效。2026-11-08 PraiseZhu 决定:praise-qa App 开的 PR 与本人账号同权。",
-    "praise-qa[bot]": "PraiseZhu"
-  },
-  "maintainerAllowlist": [
-    "PraiseZhu",
-    "kirozeng",
-    "aj0928",
-    "zhongxingtian-ai"
-  ],
   "selfFixAuthors": [],
   "protectedPaths": {
     "_comment": "受保护路径:命中即不自动审查、不自动放行,交人工处理。contact 是作者提醒里点名的人工处理人。",
@@ -99,12 +89,6 @@
   },
   "signoffGate": {
     "label": "awaiting-discussion",
-    "exemptAuthors": [
-      "PraiseZhu",
-      "kirozeng",
-      "aj0928",
-      "zhongxingtian-ai"
-    ],
     "slackRelease": {
       "_comment": "Slack 讨论串回复「同意放行」视为放行。可信条件同时满足:评论作者在 slackSyncBots 且正文带 slack-inbound 标记;署名 @login 在维护者集合内且不是 PR 作者;回复正文有一整行是 consentLine,且没有否定词。",
       "enabled": true,
@@ -115,8 +99,9 @@
       "enabled": true
     },
     "product": {
-      "_comment": "Mivo 不让改界面的 PR 等维护者确认(enabled=false,feat 类型同样不触发);改界面只要求作者在描述里附截图/录屏或 HTML 界面。requireUiEvidence=non-admin:对仓库没有 admin 权限的作者缺证据按格式门打回(维护者 2026-10-15 决定:admin 不需要截图),作者权限读不到时按要证据处理。acceptNotApplicable=true:作者在「效果展示」第一行写「不涉及」也算过(维护者 2026-10-12 决定),是否属实由服务器审查判。uiPaths / uiExcludePaths 只用于判定是否改了界面。",
-      "enabled": false,
+      "_comment": "新仓只对命中 UI 路径的非 admin 作者要求维护者确认;缺界面证据仍走原格式检查。",
+      "enabled": true,
+      "trigger": "ui-paths",
       "requireUiEvidence": "non-admin",
       "acceptNotApplicable": true,
       "uiPaths": [

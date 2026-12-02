@@ -3,7 +3,7 @@
 // 只在稳定不通过(neutral / failure)时摘,进行中 / 缺失 / 读不到不摘(避免来回加摘);规则按 base 缓存,check run 一次 REST。
 // 做法同 round-rolling.test.mjs:从 round.mjs 源码抽出具名函数,放进 vm,gh / 文件 / 日志用替身;判据函数用真的。
 import test from 'node:test';
-import { LEGACY_PROFILE, ownsLabel } from '../lib/repo-profile.mjs';
+import { LEGACY_PROFILE, loadRepoProfile, ownsLabel } from '../lib/repo-profile.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
@@ -25,7 +25,8 @@ const SCAN_RULE = { type: 'code_scanning', parameters: { code_scanning_tools: [{
 const check = (patch = {}) => ({ name: 'CodeQL', app: { slug: 'github-advanced-security' }, status: 'completed', conclusion: 'success',
   output: { title: 'No new alerts in code changed by this pull request' }, completed_at: new Date(NOW - 300_000).toISOString(), ...patch });
 
-function makeWorld({ rules = [SCAN_RULE], rulesStatus = 'ok', runs = [check()], cleanHead = 'head-7', labels = [LABEL], ghThrows = false } = {}) {
+function makeWorld({ rules = [SCAN_RULE], rulesStatus = 'ok', runs = [check()], cleanHead = 'head-7', labels = [LABEL], ghThrows = false,
+  profile = LEGACY_PROFILE, heads = new Map([[7, 'head-7']]) } = {}) {
   const files = new Map();
   const gh = [];
   const deletes = [];
@@ -40,7 +41,8 @@ function makeWorld({ rules = [SCAN_RULE], rulesStatus = 'ok', runs = [check()], 
   };
   const sandbox = {
     toStaleMergeReadyReason, fetchCodeScanFacts, toCodeScanGate, MERGE_READY_LABEL: LABEL, encodeURIComponent, Date,
-    CONFIG: { targetRepo: 'o/r', repoRoot: '/repo', profile: LEGACY_PROFILE }, ENV: {}, ownsLabel,
+    CONFIG: { targetRepo: 'o/r', repoRoot: '/repo', profile, mode: 'live' }, ENV: {}, FENCED: false, ownsLabel,
+    currentHeads: ({ fresh }) => { assert.equal(fresh, true); return heads; },
     loadStore: () => ({ prs: { 7: { cleanHead } } }),
     stateFile: (name) => `/state/mivo/${name}`,
     readJson: (file, fallback) => (files.has(file) ? structuredClone(files.get(file)) : fallback),
@@ -50,14 +52,29 @@ function makeWorld({ rules = [SCAN_RULE], rulesStatus = 'ok', runs = [check()], 
     ghRead,
     run: (command, args) => { deletes.push(args.join(' ')); return { ok: true, stdout: '', stderr: '' }; },
   };
-  vm.runInNewContext(`${extractFunction('dropStaleMergeReady')}\n${extractFunction('codeScanCache')}\n${extractFunction('readCodeScanGate')}\nglobalThis.api = { dropStaleMergeReady };`, sandbox);
+  vm.runInNewContext(`${extractFunction('dropStaleMergeReady')}\n${extractFunction('codeScanCache')}\n${extractFunction('readCodeScanGate')}\n${extractFunction('dropSupersededMergeReady')}\nglobalThis.api = { dropStaleMergeReady, dropSupersededMergeReady };`, sandbox);
   const drop = ({ pr = 7, head = 'head-7', base = 'main', meta = {}, decision = { stage: 'review', outcome: null } } = {}) => {
     const result = { warnings: [] };
     sandbox.api.dropStaleMergeReady({ meta: { labels, ...meta } }, { pr, head, baseRefName: base }, result, decision);
     return result;
   };
-  return { drop, gh, deletes, logs, files };
+  return { drop, sweep: (issues, busy = new Set()) => sandbox.api.dropSupersededMergeReady(issues, busy), gh, deletes, logs, files };
 }
+
+test('SC12:Mini 空闲扫描只摘新仓已换 head 的自有标签，保留仓方标签和忙碌 PR', () => {
+  const profile = loadRepoProfile('xindong/cindy-mivo-plugin');
+  const row = { number: 7, pull_request: {}, labels: [{ name: 'mivo-review:merge-ready' }, { name: LABEL }] };
+  const changed = makeWorld({ profile, heads: new Map([[7, 'new-head']]) });
+  changed.sweep([row], new Set([7]));
+  assert.equal(changed.deletes.length, 0);
+  changed.sweep([row]);
+  assert.deepEqual(changed.deletes, ['api --method DELETE repos/o/r/issues/7/labels/mivo-review%3Amerge-ready']);
+  assert.equal(changed.logs[0].reason, 'head-changed');
+  const unchanged = makeWorld({ profile });
+  unchanged.sweep([row]);
+  assert.deepEqual(unchanged.deletes, []);
+  assert.deepEqual(unchanged.gh, []);
+});
 
 test('#1025:标签已挂,之后 CodeQL 稳定变成 neutral(1 configuration not found):摘标签,日志写明原因', () => {
   const world = makeWorld({ runs: [check({ conclusion: 'neutral', output: { title: '1 configuration not found' } })] });

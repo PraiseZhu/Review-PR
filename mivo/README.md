@@ -792,6 +792,10 @@ Mini 按实例配置的 `targetRepo`，服务器按派发入参 `target_repo`，
 
 按用户 2026-12-02 的决定，Devin 及其验收机、QA 自动化都不迁移：不改 `praise-qa-gh.sh`、`check-queue.sh`，不查 Praise QA 在新仓的安装，不安装 PraiseDevin。Vigil prio-sync 不属于 Devin，照常为新仓登记优先级分类。
 
+新仓维护者从 GitHub 仓库 admin 权限读取。读取失败不授予维护者权限，审查报告会写明。只有非 admin 作者改到 UI 路径（排除档案中列出的路径）才需要产品确认；已绑定的 GitHub 确认 issue 和可信 Slack 同步评论都可放行。服务器用 PraiseBuild 发布并核对当前提交的 `mivo-review:merge-ready`；换仓前须由 #265 验证 Mini 的 admin 权限读取和自有标签操作走 PraiseBuild，失败则不转 live。Slack 同步由 `xindong/cindy-mivo-plugin#26` 上线。
+
+心跳和主备 key 状态只在 `instance=mivo` 且 `mode=live` 时写；换版本仍用 `state/mivo/mivo`。新旧仓 PR 编号可能重复，所以此次新建仓迁移归档旧状态与镜像，不把它们直接改指新仓。
+
 #### 迁移前：全部确认后再排窗口
 
 1. **用户 / 新仓管理员**：安装 PraiseBuild、Praise Merge，确认组织 secret 可见；将 MagicLizi、aj0928、kirozeng、zhongxingtian-ai 加为新仓 admin。用户和团队核准 A/B 规则和我方标签后，把核准内容填入 `mergeRules`（`--plan` 输出当前提案）。`mivo-team-boundaries` 若启用则阻断，先由新仓团队处理；脚本不改团队规则。

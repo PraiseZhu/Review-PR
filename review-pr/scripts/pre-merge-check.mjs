@@ -451,6 +451,7 @@ try {
       memberCount: maintainerAuthority.memberCount,
       digest: maintainerAuthority.digest,
       fetchedAt: maintainerAuthority.fetchedAt,
+      ...(maintainerAuthority.permissionReadError ? { permissionReadError: maintainerAuthority.permissionReadError } : {}),
     } : { verified: false, error: authorityError },
     expectedAuthorityDigest: expectedAuthorityDigest || null,
     authorityVerified,

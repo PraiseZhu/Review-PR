@@ -34,7 +34,7 @@ import { atomicWriteJson, fetchStaleRebase, fetchAllReviewThreads, fetchGraphqlC
 // [MIVO-PATCH identity-env]
 import { viewerLoginOverride, readReviewIdentity, isReviewIdentity } from './lib.mjs';
 // [MIVO-PATCH exempt-authors / slack-release / issue-comment-release / issue-binding / protected-signoff / ci-ignore / ui-evidence / self-review]
-import { countDiffLines, isSignoffExemptAuthor, selectDiscussionIssueReleases, latestIssueRelease, evaluateProtectedPathRelease, filterIgnoredCiContexts, ciMergeStateIgnoring, onlyOwnRequiredChecksPending, toMaintainerAuthorBlock, CI_ROLLUP_UNREADABLE_BLOCKER, isProductSignoffEnabled, isUiEvidenceRequired, uiEvidenceNeedsAdminLookup, isAdminPermission, declaresNoUiChange, isAutomatedViewerReview, selectStandingViewerHumanChangesRequest, selectSelfFindingsAtHead, selectOverruledAtHead } from './lib.mjs';
+import { countDiffLines, isSignoffExemptAuthor, selectDiscussionIssueReleases, latestIssueRelease, evaluateProtectedPathRelease, filterIgnoredCiContexts, ciMergeStateIgnoring, onlyOwnRequiredChecksPending, toMaintainerAuthorBlock, CI_ROLLUP_UNREADABLE_BLOCKER, isUiEvidenceRequired, uiEvidenceNeedsAdminLookup, isAdminPermission, declaresNoUiChange, isAutomatedViewerReview, selectStandingViewerHumanChangesRequest, selectSelfFindingsAtHead, selectOverruledAtHead } from './lib.mjs';
 import { filePatchHashesFromDiff, saveBotSettleSnapshot, toPreviousSettleForHead } from './lib.mjs'; // [MIVO-PATCH bot-settle-base-only]
 import { loadReviewState, reviewSelection } from './review-state.mjs';
 import { classifyBasePrLookup, applyGateBase } from './review-dependencies.mjs';
@@ -43,7 +43,7 @@ import { fileURLToPath } from 'node:url';
 import { createContextEvidence, loadCachedCode, sameCodeRevision, writeDiffFile } from './context-cache.mjs';
 import { readPrDiff } from './pr-diff.mjs';
 import { FIX_WATCHDOG_MS } from './fix-session-state.mjs';
-import { profileFormatSections } from './lib.mjs';
+import { MAINTAINER_SOURCE_REPO_ADMINS, profileFormatSections, shouldTriggerProductSignoff } from './lib.mjs';
 
 // ── PR 提交规范与维护者 gate 配置：单一真相源在 Skill config/pr-rules.json ──
 // featureSections / bugfixSections 需与 .github/PULL_REQUEST_TEMPLATE.md 的必填段落
@@ -377,6 +377,7 @@ try {
   const diffOutput = argument('--diff-output');
   const cachedContext = argument('--cached-context');
   const maintainerAuthority = loadMaintainerAuthoritySnapshot({ owner, repo, lockToken: REVIEW_LOCK_TOKEN });
+  const repoAdminSource = maintainerAuthority.source === MAINTAINER_SOURCE_REPO_ADMINS;
   const MAINTAINERS_RAW = maintainerAuthority.members;
   const MAINTAINERS = maintainerAuthority.members;
 
@@ -394,7 +395,7 @@ try {
     deletions: f.deletions ?? 0,
   }));
   // [MIVO-PATCH handoff-lines] 本 PR 自己的交接文件(docs/pr/<PR号>/)不计入行数,见 lib.mjs countDiffLines。
-  const totalDiffLines = countDiffLines(files, pr);
+  const totalDiffLines = countDiffLines(files, pr, prRules.handoffDir);
 
   // ── 获取 PR reviews，用于区分 BLOCKED 原因 ──
   // mergeStateStatus=BLOCKED 可能是"需要 approval"，也可能是 CI/冲突。
@@ -661,11 +662,16 @@ try {
   // [MIVO-PATCH bot-author-alias] 别名 bot 作者按它代表的维护者查仓库权限(bot 自己查不到 collaborator 权限)。
   const permissionLogin = approvalPolicy.authorActsAs ?? authorLogin;
   if (uiEvidenceMissing && !uiEvidenceDeclaredNotApplicable && permissionLogin && uiEvidenceNeedsAdminLookup(prRules)) {
-    const r = gh(['api', '--method', 'GET', `repos/${slug}/collaborators/${encodeURIComponent(permissionLogin)}/permission`], { allowFail: true, timeoutMs: 20_000 });
-    try {
-      uiEvidenceAuthorAdmin = r.ok !== false ? { verified: true, admin: isAdminPermission(JSON.parse(r.stdout)) } : { verified: false, admin: false, error: String(r.stderr ?? '').slice(0, 200) };
-    } catch (error) {
-      uiEvidenceAuthorAdmin = { verified: false, admin: false, error: String(error?.message ?? error).slice(0, 200) };
+    if (repoAdminSource) {
+      uiEvidenceAuthorAdmin = { verified: !maintainerAuthority.permissionReadError, admin: approvalPolicy.authorIsMaintainer,
+        ...(maintainerAuthority.permissionReadError ? { error: maintainerAuthority.permissionReadError } : {}) };
+    } else {
+      const r = gh(['api', '--method', 'GET', `repos/${slug}/collaborators/${encodeURIComponent(permissionLogin)}/permission`], { allowFail: true, timeoutMs: 20_000 });
+      try {
+        uiEvidenceAuthorAdmin = r.ok !== false ? { verified: true, admin: isAdminPermission(JSON.parse(r.stdout)) } : { verified: false, admin: false, error: String(r.stderr ?? '').slice(0, 200) };
+      } catch (error) {
+        uiEvidenceAuthorAdmin = { verified: false, admin: false, error: String(error?.message ?? error).slice(0, 200) };
+      }
     }
   }
   const uiEvidenceRequired = isUiEvidenceRequired({ uiEvidenceMissing, authorExempt: authorSignoffExempt,
@@ -752,7 +758,7 @@ try {
   // product 触发:feat 类型或命中 UI 面路径(是否真属产品/UI 变更由主 agent 语义定性,
   // bugfix / 已有功能补充 / 纯技术改动不 hold)。
   // [MIVO-PATCH ui-evidence] signoffGate.product.enabled=false 时产品/UI 门不触发;uiPaths 仍用于界面证据判定。
-  const productTriggered = isProductSignoffEnabled(prRules) && (type === 'feat' || touchesUi);
+  const productTriggered = shouldTriggerProductSignoff({ type, touchesUi, uiPathFiles, authorIsMaintainer: approvalPolicy.authorIsMaintainer }, prRules);
   // 讨论 issue 的维护者留言(信息位:2026-07-30 起评论不再构成通过——只认 GitHub
   // Approve 与 signoff-release 标记;留言仍收集,供汇总展示「维护者表过态但还没 Approve」
   // 并提醒对方去 PR 上 Approve。仅命中门的 PR 才查,省 API):
@@ -856,6 +862,7 @@ try {
           slackEnabled: SG.slackRelease?.enabled === true,
           commentEnabled: SG.issueCommentRelease?.enabled === true,
           prCreatedAt: meta.createdAt ?? null,
+          repoAdminSource,
         });
         return {
           url: heldIssueUrl,
@@ -1041,7 +1048,8 @@ try {
   if (productTriggered) {
     signoffTriggers.push(evalSignoffKind(
       'product',
-      [type === 'feat' ? 'feat 类型' : '', touchesUi ? `命中 UI 路径(${uiFiles.slice(0, 3).join(' / ')}${uiFiles.length > 3 ? ' 等' : ''})` : ''].filter(Boolean).join(' + '),
+      SG.product?.trigger === 'ui-paths' ? '命中 UI 路径(' + uiPathFiles.slice(0, 3).join(' / ') + ')' :
+        [type === 'feat' ? 'feat 类型' : '', touchesUi ? `命中 UI 路径(${uiFiles.slice(0, 3).join(' / ')}${uiFiles.length > 3 ? ' 等' : ''})` : ''].filter(Boolean).join(' + '),
       { uiFiles: uiFiles.slice(0, 30), uiTypeDeclFiles, uiTestFiles: uiTestFiles.slice(0, 30), touchesUi, maintainerReviews, maintainerApprovals },
     ));
   }
@@ -1143,6 +1151,7 @@ try {
       codeownersPath: maintainerAuthority.codeowners.path,
       baseRef: maintainerAuthority.base.ref,
       baseSha: maintainerAuthority.base.sha,
+      ...(maintainerAuthority.permissionReadError ? { permissionReadError: maintainerAuthority.permissionReadError } : {}),
     },
     untrustedReleaseMarks,
     authorExempt: authorSignoffExempt,

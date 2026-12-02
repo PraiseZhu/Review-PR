@@ -41,6 +41,7 @@
     "review-pr/scripts/finish-flow.mjs",
     "review-pr/scripts/finish-flow.test.mjs",
     "review-pr/scripts/lib.mjs",
+    "review-pr/scripts/repo-profile.mjs",
     "review-pr/scripts/maintainer-authority.test.mjs",
     "review-pr/scripts/merge-retry.mjs",
     "review-pr/scripts/merge-reviewed-pr.mjs",

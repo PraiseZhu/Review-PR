@@ -141,6 +141,7 @@ async function prepare() {
     const ctx = runScript('context.mjs', [String(input.pr), '--lock-token', state.lockToken, '--diff-output', diffFile],
       { cwd: REPO_DIR, env: scriptEnv(), timeoutMs: 300_000 });
     if (!ctx.ok) return finishEarly(state, 'error', `context 读取失败:${ctx.error}`, true);
+    if (ctx.signoff?.authority?.permissionReadError) state.warnings.push(ctx.signoff.authority.permissionReadError);
     writeJson(contextFile, ctx);
     state.context = { file: contextFile, diffFile, evidence: ctx.evidence, author: ctx.meta.author, viewer: ctx.approvalPolicy?.viewer,
       viewerIsAuthor: ctx.approvalPolicy?.viewerIsAuthor === true, url: ctx.meta.url, baseRefName: ctx.meta.baseRefName,
@@ -886,6 +887,7 @@ async function publish() {
         result.mivo.health = state.early.health;
         return writeResult(result);
       }
+      if (profile.mergeReadyLabel && input.mode === 'live' && state.lockToken) removeMergeReady(state, result);
       if (state.early.outcome === 'error') result.errors.push(state.early.reason);
       if (state.early.outcome === 'error' && input.attempt >= 2) {
         result.mivo.checkRun = completeCheckRun(input, state.checkRunId, { conclusion: 'failure', title: '审查两次未完成,需要人工处理', summary: state.early.reason });
@@ -1040,6 +1042,8 @@ async function publish() {
     lateFindings = lateFindings.map((finding) => { const s = scrubSecrets(finding.body); secretHits += s.hits; return toStoredFinding({ ...finding, body: s.text }); });
     beyondTask = beyondTask.map((finding) => { const s = scrubSecrets(finding.body); secretHits += s.hits; return toStoredFinding({ ...finding, body: s.text, beyondTaskQuote: scrubSecrets(finding.beyondTaskQuote ?? '').text }); });
     if (secretHits) result.warnings.push(`报告里有 ${secretHits} 处疑似凭证格式,已脱敏后再发布`);
+    const authorityWarning = ctx.signoff?.authority?.permissionReadError;
+    if (authorityWarning) report += '\n\n> ' + scrubSecrets(authorityWarning).text.replace(/[\r\n]+/g, ' ') + '\n';
     const reportFile = join(OUT, 'report.md');
     writeText(reportFile, report);
     // 原本有 P1/P2 卡点、被核对员全部推翻/降级:没有剩下阻断问题,和「没有 P0/P1/P2」一样放行(用户 2026-11-12 定,PraiseZhu/Review-PR#248;
@@ -1059,10 +1063,12 @@ async function publish() {
     else receipt = await publishClean(state, result, reportFile);
     // 本轮结论已经发到 PR 上,才在已修好的旧 thread 里回复说明(盯梢来关);任何失败只记 warning,不改本轮结论。
     resolveFixedFindingThreads(state, result, ctx, { receipt, resolutionKeys });
+    if (profile.mergeReadyLabel && input.mode === 'live' && !result.mivo.mergeReadyHead) removeMergeReady(state, result);
     return writeResult(result);
   } catch (error) {
     result.errors.push(`publish 异常:${error.message}`);
     Object.assign(result, { outcome: 'error', reason: `publish 异常:${error.message}`, retry: true });
+    if (profile.mergeReadyLabel && input.mode === 'live') removeMergeReady(state, result);
     return writeResult(result);
   } finally {
     if (state.lockToken) runScript('release-lock.mjs', ['--token', state.lockToken], { cwd: existsSync(REPO_DIR) ? REPO_DIR : WORK, env: scriptEnv() });
@@ -1186,6 +1192,17 @@ async function publishClean(state, result, reportFile) {
       approval: { status: 'blocked', code: 'dry-run', reason: 'dry-run 只审查,不写入 GitHub' } });
     return;
   }
+  if (profile.mergeReadyLabel) {
+    const live = runScript('context.mjs', [String(input.pr), '--lock-token', state.lockToken, '--cached-context', state.context.file],
+      { cwd: REPO_DIR, env: scriptEnv(), timeoutMs: 300_000 });
+    if (!live.ok || live.meta?.state !== 'OPEN' || live.meta?.isDraft || live.meta?.headRefOid !== input.head ||
+        live.meta?.baseRefOid !== input.base || live.meta?.baseRefName !== state.context.baseRefName || !live.signoff) {
+      return failReview(state, result, '发布前无法复核当前 PR 和维护者确认状态:' + (live.error ?? 'PR 已变化'));
+    }
+    if (live.signoff?.blocking || live.signoff?.triggers?.some((trigger) => trigger.waitingForAuthor)) {
+      return await publishAdvisory(state, result, reportFile, { blockers: ['维护者确认未通过'], signoffBlocked: true });
+    }
+  }
   const finishFile = join(OUT, 'finish.json');
   const finish = runScript('finish-reviewed-pr.mjs', [String(input.pr), '--mode', 'review-only', '--review-clean',
     '--lock-token', state.lockToken, '--expected-head', input.head, '--expected-authority-digest', state.authorityDigest,
@@ -1265,7 +1282,7 @@ async function publishClean(state, result, reportFile) {
     Object.assign(result, headMoved
       ? { outcome: 'state-changed', reason: `发布前 PR 已变化:${result.approval.reason}`, retry: true }
       : { outcome: 'approval', reason: `审查通过,但 Approve 被拦:${result.approval.reason}` });
-    if (!headMoved) result.mivo.checkRun = completeCheckRun(input, state.checkRunId, check);
+    if (!headMoved && !profile.mergeReadyLabel) result.mivo.checkRun = completeCheckRun(input, state.checkRunId, check);
     return;
   }
   Object.assign(result, { outcome: 'error', reason: `guarded finish 未完成:${receipt?.reason || finish.error || '未知'}`, retry: true });
@@ -1276,7 +1293,7 @@ async function publishClean(state, result, reportFile) {
 // reviewClean 记 false:Mini 不把这个 head 当成审查通过,也不会为补 Approve 反复派发。
 // blockers:判门之外、发布时才发现的拦截项原文(作者是审查账号时 approve 回执里的其它失败项),与 pendingGates 并列写进待办;
 // retry:其中有读取不确定的项,下一轮重读。
-async function publishAdvisory(state, result, reportFile, { blockers = [], retry = false } = {}) {
+async function publishAdvisory(state, result, reportFile, { blockers = [], retry = false, signoffBlocked = false } = {}) {
   const input = state.input;
   const pendingGates = state.pendingGates ?? [];
   const pending = [...pendingGates.map((gate) => gate === 'handoff'
@@ -1292,7 +1309,7 @@ async function publishAdvisory(state, result, reportFile, { blockers = [], retry
   if (input.mode === 'dry-run') { result.reason += '(dry-run:没有写入 GitHub)'; return; }
   const banner = [
     `> **代码审查没有发现 P0/P1/P2,但这个 PR 还不能放行**:${why}。`,
-    blockers.length
+    signoffBlocked ? '> 请仓库 admin 在 GitHub 确认 issue 或对应 Slack 讨论回复「同意放行」，再由审查机复核。' : blockers.length
       ? '> 补齐后审查机会自动重审(代码没变时直接沿用这次的结论);作者是审查账号本人,不能自批,放行仍需另一位维护者 Approve。'
       : '> 补齐后审查机会自动重审;代码没变时直接沿用这次的结论并 Approve。',
     '',
@@ -1373,9 +1390,10 @@ function postReportComment(state, reportFile, { marker = `<!-- mivo-review:repor
 function attachMergeReady(state, result, gates) {
   if (gates.blockers.length === 0) return addMergeReady(state, result);
   removeMergeReady(state, result);
-  if (ownsLabel(profile, MERGE_READY_LABEL)) {
+  const label = profile.mergeReadyLabel ?? MERGE_READY_LABEL;
+  if (ownsLabel(profile, label)) {
     result.mivo.labelWithheld = gates.blockers;
-    result.warnings.push(`review:merge-ready 没挂(挂标前门禁复核未过):${gates.blockers.map((blocker) => blocker.reason).join(';')}`);
+    result.warnings.push(`${label} 没挂(挂标前门禁复核未过):${gates.blockers.map((blocker) => blocker.reason).join(';')}`);
   }
   if (gates.retry) result.retry = true;
 }
@@ -1396,24 +1414,70 @@ function runPreMerge(state) {
 }
 
 function addMergeReady(state, result) {
-  if (!ownsLabel(profile, MERGE_READY_LABEL)) return;
+  const label = profile.mergeReadyLabel ?? MERGE_READY_LABEL;
+  if (!ownsLabel(profile, label)) return;
   const input = state.input;
-  run('gh', ['api', '--method', 'POST', `repos/${input.targetRepo}/labels`, '-f', `name=${MERGE_READY_LABEL}`, '-f', 'color=0E8A16',
+  if (profile.mergeReadyLabel && (process.env.REVIEW_PR_VIEWER_LOGIN?.toLowerCase() !== 'praisebuild[bot]' || !process.env.GH_TOKEN)) {
+    result.warnings.push(label + ' 未挂：缺少 PraiseBuild 发布身份');
+    result.retry = true;
+    return;
+  }
+  run('gh', ['api', '--method', 'POST', `repos/${input.targetRepo}/labels`, '-f', `name=${label}`, '-f', 'color=0E8A16',
     '-f', 'description=Mivo 自动审查:当前 head 审查通过'], { cwd: REPO_DIR, allowFail: true });
   const beforeObservedAt = Date.now();
   const meta = JSON.parse(gh(['api', `repos/${input.targetRepo}/pulls/${input.pr}`]).stdout);
-  if (meta.head?.sha !== input.head) { result.warnings.push('加 review:merge-ready 前 head 已变化,不加标签'); return; }
+  if (meta.head?.sha !== input.head || (profile.mergeReadyLabel && (meta.draft || meta.state !== 'open'))) {
+    result.warnings.push(profile.mergeReadyLabel ? '加 ' + label + ' 前 head 或 PR 状态已变化,不加标签' : '加 review:merge-ready 前 head 已变化,不加标签');
+    return;
+  }
   // 已有就不再 POST:重复加同一个标签不留事件,但会刷新 PR 的 updatedAt,下一轮指纹就变了,会一直重审。
-  if ((meta.labels ?? []).some((label) => label?.name === MERGE_READY_LABEL)) return;
-  const r = recordedPrWrite(state, ['api', '--method', 'POST', `repos/${input.targetRepo}/issues/${input.pr}/labels`, '-f', `labels[]=${MERGE_READY_LABEL}`], { cwd: REPO_DIR, allowFail: true }, { beforeUpdatedAt: meta.updated_at ?? null, beforeObservedAt });
-  if (!r.ok) result.warnings.push(`review:merge-ready 标签没加上:${r.stderr.trim().slice(0, 200)}`);
+  if (!(meta.labels ?? []).some((entry) => entry?.name === label)) {
+    const r = recordedPrWrite(state, ['api', '--method', 'POST', `repos/${input.targetRepo}/issues/${input.pr}/labels`, '-f', `labels[]=${label}`], { cwd: REPO_DIR, allowFail: true }, { beforeUpdatedAt: meta.updated_at ?? null, beforeObservedAt });
+    if (!r.ok) {
+      result.warnings.push(`${label} 标签没加上:${r.stderr.trim().slice(0, 200)}`);
+      if (profile.mergeReadyLabel) result.retry = true;
+      return;
+    }
+    if (profile.mergeReadyLabel) {
+      const after = gh(['api', `repos/${input.targetRepo}/pulls/${input.pr}`], { allowFail: true });
+      let current;
+      try { current = after.ok ? JSON.parse(after.stdout) : null; } catch { current = null; }
+      if (current?.head?.sha !== input.head || current?.draft || current?.state !== 'open') {
+        result.warnings.push(label + ' 挂标后无法确认仍是当前提交，撤回标签');
+        removeMergeReady(state, result, { justAdded: true });
+        result.retry = true;
+        return;
+      }
+    }
+  }
+  if (profile.mergeReadyLabel) result.mivo.mergeReadyHead = input.head;
 }
 
-function removeMergeReady(state, result) {
-  if (!ownsLabel(profile, MERGE_READY_LABEL)) return;
+function removeMergeReady(state, result, { justAdded = false } = {}) {
+  const label = profile.mergeReadyLabel ?? MERGE_READY_LABEL;
+  if (!ownsLabel(profile, label)) return;
   const input = state.input;
-  const r = recordedPrWrite(state, ['api', '--method', 'DELETE', `repos/${input.targetRepo}/issues/${input.pr}/labels/${encodeURIComponent(MERGE_READY_LABEL)}`], { cwd: REPO_DIR, allowFail: true });
-  if (!r.ok && !/404|Label does not exist/i.test(r.stderr)) result.warnings.push(`review:merge-ready 标签没摘掉:${r.stderr.trim().slice(0, 200)}`);
+  if (profile.mergeReadyLabel && (process.env.REVIEW_PR_VIEWER_LOGIN?.toLowerCase() !== 'praisebuild[bot]' || !process.env.GH_TOKEN)) {
+    result.warnings.push(label + ' 未摘：缺少 PraiseBuild 发布身份');
+    result.retry = true;
+    return;
+  }
+  if (profile.mergeReadyLabel && !justAdded) {
+    const current = gh(['api', `repos/${input.targetRepo}/pulls/${input.pr}`], { allowFail: true });
+    let meta;
+    try { meta = current.ok ? JSON.parse(current.stdout) : null; } catch { meta = null; }
+    if (!meta?.head?.sha) {
+      result.warnings.push(label + ' 未摘：当前提交读不到');
+      result.retry = true;
+      return;
+    }
+    if (meta.head.sha !== input.head || !meta.labels?.some((entry) => entry?.name === label)) return;
+  }
+  const r = recordedPrWrite(state, ['api', '--method', 'DELETE', `repos/${input.targetRepo}/issues/${input.pr}/labels/${encodeURIComponent(label)}`], { cwd: REPO_DIR, allowFail: true });
+  if (!r.ok && !/404|Label does not exist/i.test(r.stderr)) {
+    result.warnings.push(`${label} 标签没摘掉:${r.stderr.trim().slice(0, 200)}`);
+    if (profile.mergeReadyLabel) result.retry = true;
+  }
 }
 
 function failReview(state, result, reason, { quota = false } = {}) {
@@ -1421,6 +1485,7 @@ function failReview(state, result, reason, { quota = false } = {}) {
   Object.assign(result, { outcome: 'error', reason, retry: true, enteredReview: true, reviewed: false });
   result.errors.push(reason);
   result.mivo.quota = quota;
+  if (profile.mergeReadyLabel && input.mode === 'live') removeMergeReady(state, result);
   // 收口已开始但没有拿到合法答卷:带上收口未完成的记录,Mini 在同一 head 上直接派全量,不回到增量。
   if (state.finalFull?.outcome === 'error') Object.assign(result.mivo, { finalFull: state.finalFull, finalFullContext: state.finalFullContext });
   const final = input.attempt >= 2;

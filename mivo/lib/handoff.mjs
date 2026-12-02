@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
 import { LEGACY_PROFILE } from './repo-profile.mjs';
-import { profileBodyLines } from '../../review-pr/scripts/lib.mjs';
+import { profileBodyLines } from '../../review-pr/scripts/repo-profile.mjs';
 
 export const HANDOFF_CHECK = 'pr-handoff-gate';
 export const HANDOFF_WORKFLOW_PATH = LEGACY_PROFILE.paths.handoffWorkflow;

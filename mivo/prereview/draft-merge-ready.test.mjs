@@ -104,6 +104,7 @@ test('接线:admitRound 在 admit-candidates 返回后(含 admit-none 的退出�
     wakeHeldPrs: () => [issue(1927)], busyPrs: () => new Set(),
     admitScript: (args) => (args[0] === '--authority-only' ? { ok: true, digest: 'd1' } : { ok: true, exitCode: 2, excludedPrs: [], draftPrs: [1927] }),
     dropDraftMergeReady: (issues, draftPrs) => calls.push([issues.map((i) => i.number), draftPrs]),
+    dropSupersededMergeReady() {},
     log: (event) => calls.push(event), closeAdmission() {},
   };
   vm.runInNewContext(`${extractFunction('admitRound')}\nglobalThis.api = { admitRound };`, sandbox);

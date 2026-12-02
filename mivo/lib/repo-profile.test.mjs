@@ -11,7 +11,7 @@ import { LEGACY_REPO, loadRepoProfile } from './repo-profile.mjs';
 import { buildSpecManifest, loadReviewSpec, specDigestOf } from './prompt.mjs';
 import { loadHandoffMode, loadRepoHandoff, readHandoffReview, toHandoffPending } from './handoff.mjs';
 import { readProductRules } from './product-rules.mjs';
-import { loadDisplayLabelConfig, profileFormatSections, syncDisplayLabels, ensureDisplayLabelsExist } from '../../review-pr/scripts/lib.mjs';
+import { countDiffLines, loadDisplayLabelConfig, profileFormatSections, syncDisplayLabels, ensureDisplayLabelsExist } from '../../review-pr/scripts/lib.mjs';
 
 const BASE = '400afd683702213d2fd1f9a872b7799a88b5fbab';
 const BASE_MATRIX_DIGEST = 'f84f330a900964b4f61b094b551ee989665b264799850945b1e920cf4de7f791';
@@ -127,7 +127,31 @@ test('新仓交接只有 canvas/joint 阻断；注释、引用、示例和多重
   assert.match(toHandoffPending(unverified)[0], /HANDOFF_UNVERIFIED/);
 });
 
-test('未知仓在 Mini 和服务器入口非零退出，且没有启动审查或写状态', (t) => {
+test('改动行数只排除目标仓档案里本 PR 的交接文件', () => {
+  const profile = loadRepoProfile(NEW);
+  const files = [{ path: 'modules/canvas/src/workspace/editor/a.ts', additions: 10, deletions: 5 },
+    { path: 'modules/canvas/docs/pr/7/review.md', additions: 500 }];
+  assert.equal(countDiffLines(files, 7, profile.paths.handoffDir), 15);
+  assert.equal(countDiffLines([...files, { path: 'modules/canvas/docs/pr/70/qa.md', additions: 22 }], 7, profile.paths.handoffDir), 37);
+  assert.equal(countDiffLines(files, 7), 515);
+  assert.equal(countDiffLines([{ path: 'docs/pr/7/qa.md', additions: 500 }, files[0]], 7, loadRepoProfile(LEGACY_REPO).paths.handoffDir), 15);
+});
+
+test('只读换仓 --plan 读取档案，不建 review 状态目录', (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), 'mivo-profile-plan-'));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const manifest = join(tmp, 'manifest.json');
+  const state = join(tmp, 'state');
+  writeFileSync(manifest, JSON.stringify({ version: 1, oldRepo: LEGACY_REPO, newRepo: NEW, kind: 'fresh' }));
+  const out = spawnSync(process.execPath, [join(SKILL_ROOT, 'mivo/deploy/cutover.mjs'), '--manifest', manifest, '--plan'], {
+    encoding: 'utf8', env: { ...process.env, REVIEW_PR_STATE_DIR: state },
+  });
+  assert.equal(out.status, 0, out.stderr);
+  assert.match(out.stdout, /cindy-mivo-plugin/);
+  assert.equal(existsSync(state), false);
+});
+
+test('未知仓在 Mini 和服务器入口非零退出；服务器不建共享状态目录', (t) => {
   const targetRepo = 'unknown/not-configured';
   const tmp = mkdtempSync(join(tmpdir(), 'mivo-profile-unknown-'));
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
@@ -139,9 +163,9 @@ test('未知仓在 Mini 和服务器入口非零退出，且没有启动审查�
   const cases = [['mivo/prereview/round.mjs', ['--config', configFile]], ['mivo/server/review.mjs', ['prepare']]];
   for (const [script, args] of cases) {
     const result = spawnSync(process.execPath, [join(SKILL_ROOT, script), ...args], { encoding: 'utf8', env: { ...process.env,
-      MIVO_REVIEW_WORK: work, INPUT_TARGET_REPO: targetRepo, GH_TOKEN: '', CHECKS_TOKEN: '', REVIEW_PR_STATE_DIR: join(tmp, 'shared-state') } });
+      MIVO_REVIEW_WORK: work, INPUT_TARGET_REPO: targetRepo, GH_TOKEN: '', CHECKS_TOKEN: '', REVIEW_PR_STATE_DIR: join(tmp, script.split('/')[1]) } });
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stderr, /无法加载目标仓 unknown\/not-configured 的审查档案/);
   }
-  assert.ok(![logDir, stateDir, work].some(existsSync));
+  assert.ok(![logDir, stateDir, work, join(tmp, 'server')].some(existsSync));
 });

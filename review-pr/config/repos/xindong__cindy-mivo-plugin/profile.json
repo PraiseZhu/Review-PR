@@ -2,6 +2,7 @@
   "rulesFile": "review-pr/config/repos/xindong__cindy-mivo-plugin/pr-rules.json",
   "ruleMapFile": "review-pr/config/repos/xindong__cindy-mivo-plugin/rule-map.md",
   "featuresFile": "mivo/config/repos/xindong__cindy-mivo-plugin/review-features.json",
+  "mergeReadyLabel": "mivo-review:merge-ready",
   "paths": {
     "repoRules": ".github/mivo-review/pr-rules.json",
     "reviewWorkflow": ".github/workflows/review-pr.yml",

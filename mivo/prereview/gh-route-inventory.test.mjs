@@ -32,7 +32,7 @@ const ROOTS = ['review-pr/scripts', 'mivo/prereview', 'mivo/lib'];
 // flipsIn 没有允许值:读侧 xindong/mivo-canvas-plugin#1751、身份读取 PraiseZhu/Review-PR#176(改为 identity-endpoint 保留)、
 // 写侧 xindong/mivo-canvas-plugin#1752 都已落地(分流器放行 + vendor 同步),清单里出现任何 flipsIn 都红。
 const ALLOWED_FLIPS = [];
-const KEEP_CATEGORIES = ['pr-merge-approve', 'unreachable-under-config', 'interactive-skill', 'praisezhu-exception', 'write-not-allowlisted'];
+const KEEP_CATEGORIES = ['pr-merge-approve', 'unreachable-under-config', 'interactive-skill', 'praisezhu-exception', 'write-not-allowlisted', 'repo-admin-list'];
 // #1752 写白名单的四类权限(分类器 app-write 结果的 category):expected=app-write 的 case 只能落在这四类里。
 const APP_WRITE_CATEGORIES = ['actions', 'actions_variables', 'issues', 'pull_requests'];
 // write-not-allowlisted:写请求没进 #1752 的写白名单,分类器仍判 PraiseZhu。guard 要求分类器给的 reason 属于写类,
@@ -872,7 +872,7 @@ export function toResignedInventory(templates, inventory, oldTemplates = []) {
 
 // ── 路由校验 ───────────────────────────────────────────────────────────────
 
-const ROUTING_REPOS = ['xindong/mivo-canvas-plugin'];
+const ROUTING_REPOS = ['xindong/mivo-canvas-plugin', 'xindong/cindy-mivo-plugin'];
 // praisebuild 实际打开的开关(2026-11-06 部署:adminRead、secretsRead、writes;writePermissions 未写即四类写全开;mergeState 已取消)。
 // 守卫的分类上下文按它构造,清单 routingContext.routes 要与它一致。
 const ROUTING_ROUTES = { adminRead: true, secretsRead: true, writes: true };
@@ -919,6 +919,10 @@ export function classifyInventory(inventory, classifyFn = classify, rules = {}) 
       const hasKeep = keep && KEEP_CATEGORIES.includes(keep.category) && typeof keep.reason === 'string' && keep.reason.length >= 12;
       if (!hasKeep) diagnostics.push(`${label}: expected=user 必须带 keep{category,reason}(flipsIn 已无允许值)`);
       if (keep && !hasKeep) diagnostics.push(`${label}: keep 的 category 只能是 ${KEEP_CATEGORIES.join('/')} 且 reason 要具体`);
+      if (keep?.category === 'repo-admin-list' && !(e.source.file === 'review-pr/scripts/lib.mjs' && got.reason === 'admin_endpoint' &&
+          c.argv.includes('GET') && c.argv.includes('repos/xindong/cindy-mivo-plugin/collaborators') && c.argv.includes('permission=admin'))) {
+        diagnostics.push(label + ': repo-admin-list 仅用于新仓 admin 列表');
+      }
       if (hasKeep && keep.category === 'write-not-allowlisted') {
         if (!USER_WRITE_REASONS.includes(got.reason)) diagnostics.push(`${label}: write-not-allowlisted 只能用于分类器判成写的请求(${USER_WRITE_REASONS.join('/')}),实际 ${got.reason}`);
         if (!keep.reason.includes(WRITE_ISSUE)) diagnostics.push(`${label}: write-not-allowlisted 的 reason 必须点名 ${WRITE_ISSUE} 并写清为什么不在写白名单`);
@@ -1143,6 +1147,8 @@ test('清单里没有 ownerPending、没有任何 flipsIn(读侧 #1751、身份�
 
 // 白名单外、分类器仍判 PraiseZhu 的 4 个写:原因要写进 reason(见 keep 的 reason 字段)。
 const WRITE_NOT_ALLOWLISTED = [
+  ['round.run_gh.8b66cb29f5', 'new-repo', 'write_method', /mivo-review:merge-ready/],
+  ['round.run_gh.642627cf81', 'new-repo', 'write_method', /mivo-review:merge-ready/],
   ['bypass-reason.gh.7d66324b2a', 'sample', 'fields_without_get', /隐式 POST/],
   ['request-changes-reviewed-pr.write.9215adc842', 'sample', 'write_method', /pulls\/<N>\/comments/],
   ['resolve-threads.ghGraphql.8de05a9f6f', 'mutation', 'graphql_mutation', /GraphQL mutation/],
@@ -1153,8 +1159,8 @@ const WRITE_NOT_ALLOWLISTED = [
 // 前置审查真实增删改的就是这批。下面六条是 e1b1f040f 之前判 user 的标签写,现在判 app-write/issues,清单里不再带 keep。
 const MANAGED_LABEL_WRITES = [
   ['round.run_gh.2656d6cda9', 'sample', 'issue_label_remove'],
-  ['round.run_gh.69b9480e93', 'sample', 'issue_label_remove'],
-  ['round.run_gh.1bae7d229e', 'sample', 'issue_label_remove'],
+  ['round.run_gh.642627cf81', 'sample', 'issue_label_remove'],
+  ['round.run_gh.8b66cb29f5', 'sample', 'issue_label_remove'],
   ['lib.ghFn.444d0d2703', 'label-remove', 'issue_label_remove'],
   ['lib.ghFn.fb2b3a6c1a', 'sample', 'label_create'],
   ['lib.ghFn.0f9646b182', 'sample', 'label_create'],
