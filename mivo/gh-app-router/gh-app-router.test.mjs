@@ -8,7 +8,7 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { afterEach, beforeAll, describe, expect, test } from 'vitest'
+import { afterEach, beforeAll, describe, expect, test } from './test-assertions.mjs'
 import { DEFAULT_TOKEN_PERMISSIONS, permissionsKey, WRITE_CATEGORIES, WRITE_CATEGORY_PERMISSIONS } from './app-token.mjs'
 import { GATE_DEFAULTS } from './user-gate.mjs'
 import { appEnv, fallbackCause, loadConfig, runRouter, toWrittenExit, userEnv, writeBuffered, writesDisabled } from './gh-app-router.mjs'
@@ -1346,8 +1346,7 @@ describe('信号与入口', () => {
   }, 20000)
 
   posixTest('bin/gh 在 git 里是可执行（100755）', () => {
-    const repoRoot = join(ROUTER_DIR, '..', '..', '..')
-    const out = execFileSync('git', ['ls-files', '-s', '--', 'scripts/ops/gh-app-router/bin/gh'], { cwd: repoRoot, encoding: 'utf8' })
+    const out = execFileSync('git', ['ls-files', '-s', '--', 'bin/gh'], { cwd: ROUTER_DIR, encoding: 'utf8' })
     expect(out.startsWith('100755')).toBe(true)
   })
 })

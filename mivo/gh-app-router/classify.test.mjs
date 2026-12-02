@@ -1,5 +1,5 @@
 // Source: xindong/mivo-canvas-plugin@9cd49f5ad746753c1bcbd97562ce3c749cdd7ed5:scripts/ops/gh-app-router/classify.test.mjs
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test } from './test-assertions.mjs'
 import { WRITE_CATEGORIES } from './app-token.mjs'
 import { classify, isGateExempt, isReadOnly, needsStdin, parseFlags, ROUTE_SWITCHES } from './classify.mjs'
 

@@ -7,7 +7,7 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { afterEach, beforeAll, describe, expect, test } from 'vitest'
+import { afterEach, beforeAll, describe, expect, test } from './test-assertions.mjs'
 import {
   acquireToken, DEFAULT_TOKEN_PERMISSIONS, invalidateToken, mintInstallationToken, permissionsKey,
   REFRESH_MARGIN_MS, signAppJwt, TokenError, WRITE_CATEGORIES, WRITE_CATEGORY_PERMISSIONS,

@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test } from './test-assertions.mjs'
 import { createSlotGate, GATE_DEFAULTS, hasIncludeFlag, isRateLimited, retryDelayMs, SLOT_STALE_MS } from './user-gate.mjs'
 
 const posixTest = test.skipIf(process.platform === 'win32')
