@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { toManifest } from './cutover-lib.mjs';
 import { mergeChecks, mergeApprovals, readCutoverPr, readReviewSkillSha, readyLabel, toMergeGitHubPlan, toReviewShutdown } from './cutover-apply-github.mjs';
-import { executeMini, miniPlist, prepareMiniStep, readMergeMini, toMonitorScript, toSweeperScript, undoMini } from './cutover-apply-mini.mjs';
+import { checkRouterRelease, executeMini, miniPlist, prepareMiniStep, readMergeMini, toMonitorScript, toSweeperScript, undoMini } from './cutover-apply-mini.mjs';
 import { readJournal, runMergeCutover, runRollback } from './cutover-apply.mjs';
 import { toRunnerBatch, waitForSeats } from './cutover-apply-server.mjs';
 import { checkMergeIntakePolicy, verifySelfTestResult } from './cutover-apply-merge.mjs';
@@ -106,17 +106,20 @@ test('SC4/SC12: read only, rejects unsafe PR and missing profile', () => {
   assert.throws(() => readReviewSkillSha(manifest, read), /未含新仓档案/);
 });
 
-test('SC2: unconfirmed plan and apply modes do not create files or call external executors', (t) => {
+test('SC2: unconfirmed commands leave fresh HOME and TMPDIR untouched even when read-only GitHub checks fail', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'merge-cutover-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const home = fs.realpathSync(root);
-  const file = path.join(home, 'manifest.json');
+  const file = path.join(root, 'manifest.json');
   fs.writeFileSync(file, JSON.stringify(manifest));
-  for (const argv of [['--plan', '--json'], ['--apply', 'all'], ['--apply', 'github'], ['--apply', 'mini']]) {
-    const result = spawnSync(process.execPath, [cli, '--home', home, '--manifest', file, ...argv],
-      { encoding: 'utf8', env: { ...process.env, PATH: '' } });
-    assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(fs.readdirSync(home), ['manifest.json']);
+  for (const [index, [expected, ...argv]] of [[0, '--plan'], [0, '--plan', '--json'], [0, '--apply', 'all'],
+    [0, '--apply', 'github'], [0, '--apply', 'mini'], [1, '--preview'], [2, '--drift']].entries()) {
+    const home = fs.mkdirSync(path.join(root, 'home-' + index), { recursive: true });
+    const tmp = fs.mkdirSync(path.join(root, 'tmp-' + index), { recursive: true });
+    const result = spawnSync(process.execPath, [cli, '--manifest', file, ...argv],
+      { encoding: 'utf8', env: { HOME: home, TMPDIR: tmp, PATH: '' } });
+    assert.equal(result.status, expected, result.stderr + result.stdout);
+    assert.deepEqual(fs.readdirSync(home), []);
+    assert.deepEqual(fs.readdirSync(tmp), []);
     assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), manifest);
   }
 });
@@ -199,6 +202,25 @@ test('Mini 写入前挡住不匹配的接单标签、写入者和非 admin 批�
   assert.throws(() => checkMergeIntakePolicy({ ...policy, auto_intake: { ...auto_intake, label: 'review:merge-ready' } }), /标签未对齐/);
   assert.throws(() => checkMergeIntakePolicy({ ...policy, auto_intake: { ...auto_intake, label_actors: ['praisebuild[bot]', 'github-actions[bot]'] } }), /写入者必须仅为/);
   assert.throws(() => checkMergeIntakePolicy({ ...policy, mivo_require_non_admin_approval: false }), /未启用.*批准门/);
+  assert.throws(() => checkMergeIntakePolicy({ auto_intake }), /未启用.*批准门/);
+});
+
+test('SC14: Mini 校验三个分流目录的固定版本和可执行文件', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cutover-router-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  for (const app of ['praisebuild', 'praisewatch', 'praisetriage']) {
+    const dir = path.join(home, 'mivo-gh-router', app);
+    fs.mkdirSync(path.join(dir, 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'bin/gh'), '', { mode: 0o755 });
+    fs.writeFileSync(path.join(dir, 'VERSION'), skillSha + '\n');
+  }
+  checkRouterRelease(home, skillSha);
+  const watch = path.join(home, 'mivo-gh-router/praisewatch');
+  fs.writeFileSync(path.join(watch, 'VERSION'), head + '\n');
+  assert.throws(() => checkRouterRelease(home, skillSha), /praisewatch.*VERSION/);
+  fs.writeFileSync(path.join(watch, 'VERSION'), skillSha + '\n');
+  fs.chmodSync(path.join(watch, 'bin/gh'), 0o644);
+  assert.throws(() => checkRouterRelease(home, skillSha), /praisewatch.*bin\/gh/);
 });
 
 test('Devin 与验收机不迁移；merge 演练只需 PraiseBuild，Vigil 分类仍迁', () => {
@@ -256,7 +278,9 @@ test('SC5/SC6: scoped fresh install archives just the instance and restores conf
   write(config, '{"workflowRepo":"' + oldRepo + '","targetRepo":"' + oldRepo + '","mode":"live","workflowRef":"main"}\n');
   write(miniPlist, 'old plist bytes');
   write(root + '/state/mivo/state.json', 'old state');
-  write(router, { installationId: 17, repos: [oldRepo], routes: { writes: true } });
+  const buildConfig = { installationId: 17, repos: [oldRepo], routes: { writes: true, adminRead: true },
+    writePermissions: { issues: 'write' }, tokenPermissions: { administration: 'read' } };
+  write(router, buildConfig);
   write(policy, { repos: { [oldRepo]: { lane: 'mivo' } } });
   write('praise-merge-runtime/VERSION', skillSha);
   write(steward, { repos: [oldRepo], botScopes: ['PraiseZhu/*', oldRepo] });
@@ -282,6 +306,25 @@ test('SC5/SC6: scoped fresh install archives just the instance and restores conf
   const rehearse = { ...manifest, rehearsal: true };
   const options = { home, installer, isolated: true };
   const deps = { skillSha, praiseBuildId: 17, readMergePolicy: () => ({ lane: 'mivo', mivo_integration: false }), verifyMergeVersion: () => true };
+  assert.throws(() => readMergeMini(rehearse, options, { ...deps, praiseBuildId: 18 }), /installation/);
+  for (const [change, message] of [
+    [{ routes: { writes: {}, adminRead: true } }, /写入路由未启用/],
+    [{ routes: { writes: true } }, /adminRead/],
+    [{ writePermissions: { actions: 'write' } }, /issues: write/],
+    [{ tokenPermissions: { metadata: 'read' } }, /administration: read/],
+  ]) {
+    write(router, { ...buildConfig, ...change });
+    assert.throws(() => readMergeMini(rehearse, options, deps), message);
+  }
+  write(router, buildConfig);
+  for (const base of ['mivo-gh-router', 'mivo-gh-router/praisebuild']) {
+    for (const flag of ['DISABLED', 'WRITES_DISABLED']) {
+      const marker = base + '/' + flag;
+      write(marker, '');
+      assert.throws(() => readMergeMini(rehearse, options, deps), new RegExp(marker));
+      fs.unlinkSync(file(marker));
+    }
+  }
   assert.throws(() => readMergeMini(rehearse, options, { ...deps, verifyMergeVersion: () => false }), /未部署/);
   const steps = readMergeMini(rehearse, options, deps);
   assert.equal(await runMergeCutover({ manifest: rehearse, segment: 'mini', ...options,

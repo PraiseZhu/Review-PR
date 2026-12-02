@@ -151,7 +151,11 @@ test('GitHub 只演示不写入；演练写入后预检通过，重跑零写入�
   assert.match(second.stdout, /0 步写入/);
   assert.deepEqual(fixtureData.writes(), writes);
   const directory = /^备份：(.+)$/m.exec(result.stdout)[1];
-  const rollback = fixtureData.invoke('--rollback', directory);
+  const rollbackPreview = fixtureData.invoke('--rollback', directory);
+  assert.equal(rollbackPreview.status, 0, rollbackPreview.stderr);
+  assert.match(rollbackPreview.stdout, /只读.*--yes/);
+  assert.deepEqual(fixtureData.writes(), writes);
+  const rollback = fixtureData.invoke('--rollback', directory, '--yes');
   assert.equal(rollback.status, 0, rollback.stderr);
   assert.deepEqual(fixtureData.state(), fixtureData.from);
 });
@@ -166,7 +170,7 @@ test('真实模式用 agent-secret 向 gh 的 stdin 注入；403 立即停止并
   assert.deepEqual(fixtureData.writes().slice(-3), [
     'SECRET LITELLM_CREDENTIALS_JSON', 'SECRET PRAISEREVIEW_PRIVATE_KEY', 'PUT repos/owner/new/environments/slack-inbound',
   ]);
-  const rollback = fixtureData.invoke('--rollback', /^备份：(.+)$/m.exec(result.stdout)[1]);
+  const rollback = fixtureData.invoke('--rollback', /^备份：(.+)$/m.exec(result.stdout)[1], '--yes');
   assert.equal(rollback.status, 0, rollback.stderr);
   assert.deepEqual(fixtureData.state(), fixtureData.from);
 });

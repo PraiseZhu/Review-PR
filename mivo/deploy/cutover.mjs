@@ -216,7 +216,7 @@ async function main() {
   const mini = { home, installer, isolated };
   if (rollback) {
     const { directory, record } = readJournal(rollback, home);
-    if (record.segment === 'merge' && !CLI.flags.has('yes')) {
+    if (!CLI.flags.has('yes')) {
       console.log('只读：将倒序回滚 ' + record.completed.length + ' 步；确认后加 --yes。');
       return;
     }

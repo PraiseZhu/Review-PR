@@ -32,7 +32,7 @@ function saveJournal(directory, record) {
 const quote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
 const rollbackHint = (directory, home, installer) =>
   'node mivo/deploy/cutover.mjs --rollback ' + quote(directory) + ' --home ' + quote(home) +
-  (installer ? ' --install-mini ' + quote(installer) : '');
+  (installer ? ' --install-mini ' + quote(installer) : '') + ' --yes';
 
 export async function runMergeCutover({ manifest, segment, home, installer, phases, execute, prepare }) {
   const root = localPath(home, backupRoot, { missing: true });
@@ -41,7 +41,7 @@ export async function runMergeCutover({ manifest, segment, home, installer, phas
   const lock = localPath(home, backupRoot + '/merge.lock', { missing: true });
   const lockFd = fs.openSync(lock, 'wx', 0o600);
   const record = { version: 1, manifest, segment: 'merge', home, completed: [], pending: null };
-  const hint = rollbackHint(directory, home, installer) + ' --yes';
+  const hint = rollbackHint(directory, home, installer);
   const append = async (kind, steps) => {
     for (const step of steps.filter(({ skip }) => !skip)) {
       const target = step.action + ' ' + step.target;

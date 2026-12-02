@@ -61,8 +61,14 @@ function readMiniDependencies(manifest) {
     if (!pr.merged || !shaPattern.test(pr.merge_commit_sha ?? '')) throw new Error('合并伙伴 #' + number + ' 未合入；Mini 不可迁移');
     return pr.merge_commit_sha;
   });
-  const rehearsalRef = 'ac0d30816132f1eaf354904d2fb34ef900e1a02b';
-  return { readMergePolicy: (deployed) => {
+  const rehearsalRef = '77c76d7327d085aaa4df8b5864a406879fa325c4';
+  let routerRelease;
+  if (!manifest.rehearsal) {
+    const pr = gh('repos/PraiseZhu/Review-PR/pulls/269');
+    if (!pr.merged || !shaPattern.test(pr.merge_commit_sha ?? '')) throw new Error('Review-PR #269 未合入；Mini 不可迁移');
+    routerRelease = pr.merge_commit_sha;
+  }
+  return { routerRelease, readMergePolicy: (deployed) => {
     const raw = gh(policyRepo + '/contents/config/policy.example.json?ref=' + (manifest.rehearsal ? rehearsalRef : deployed));
     const policy = JSON.parse(Buffer.from(raw.content, 'base64').toString('utf8')).repos['xindong/cindy-mivo-plugin'];
     checkMergeIntakePolicy(policy);
@@ -119,6 +125,7 @@ async function waitForSelfTest({ manifest, home, skillSha, head, started }) {
 
 export function showMergePlan(manifest) {
   console.log('# 新仓切换 ' + manifest.oldRepo + ' → ' + manifest.newRepo);
+  console.log('Mini 前置：暂停分流使用方，按 Review-PR #269 已合入的固定 SHA 备份并安装三个 App 的六个分流文件，逐文件 cmp、检查 bin/gh 可执行，再写同一 SHA 的 VERSION；不动 config.json、state/ 或停用开关。');
   console.log('GitHub（先审查链路、后 Slack/致谢）→ runner 第一批 → Mini dry-run → 自测 #' + manifest.selfTestPr +
     ' → 转 live → 停老仓三项审查工作流 → runner 第二批。只新增 A/B 规则，不改新仓团队规则。');
   console.log('A/B 规则示例（经用户与新仓团队确认后填入 mergeRules）：\n' + JSON.stringify([mergeChecks, mergeApprovals], null, 2));

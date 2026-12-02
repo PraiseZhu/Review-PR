@@ -209,7 +209,7 @@ test('Mini 演示只读；fresh 限定字段、跳过脏树，回滚还原归档
   assert.match(fixtureData.read(mirror + '/.git/config'), /owner\/new\.git/);
   assert.equal(fs.existsSync(fixtureData.home + '/' + state), false);
   assert.equal(JSON.parse(fixtureData.read(config)).workflowRepo, newRepo);
-  const rollback = fixtureData.invoke('--rollback', /^备份：(.+)$/m.exec(live.stdout)[1]);
+  const rollback = fixtureData.invoke('--rollback', /^备份：(.+)$/m.exec(live.stdout)[1], '--yes');
   assert.equal(rollback.status, 0, rollback.stdout + rollback.stderr);
   assert.deepEqual(tree(fixtureData.home), before);
   assert.equal(JSON.parse(fixtureData.read(config)).workflowRepo, oldRepo);
@@ -245,7 +245,7 @@ test('transfer 从旧镜像只读演示，安装前切 origin，回滚重装前�
   assert.equal(data.read(state + '/sentinel'), 'old state bytes\n');
   assert.equal(JSON.parse(data.read(config)).targetRepo, newRepo);
 
-  const rolledBack = data.invoke('--rollback', backup);
+  const rolledBack = data.invoke('--rollback', backup, '--yes');
   assert.equal(rolledBack.status, 0, rolledBack.stderr);
   assert.deepEqual(tree(data.home), before);
   assert.equal(JSON.parse(data.read(config)).targetRepo, oldRepo);

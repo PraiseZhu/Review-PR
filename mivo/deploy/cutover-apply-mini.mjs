@@ -136,10 +136,21 @@ export function toSweeperScript(source, oldRepo, newRepo) {
   return next;
 }
 
-export function readMergeMini(manifest, options, { skillSha, verifyMergeVersion, praiseBuildId, readMergePolicy }) {
+export function checkRouterRelease(home, release) {
+  for (const app of routers) {
+    const directory = 'mivo-gh-router/' + app;
+    if (fileDigest(localPath(home, directory + '/VERSION')).trim() !== release) {
+      throw new Error(app + ' 分流 VERSION 不等于已合入的 #269 提交 ' + release);
+    }
+    fs.accessSync(localPath(home, directory + '/bin/gh'), fs.constants.X_OK);
+  }
+}
+
+export function readMergeMini(manifest, options, { skillSha, verifyMergeVersion, praiseBuildId, readMergePolicy, routerRelease }) {
   const { home, installer, isolated } = options;
   const { oldRepo, newRepo, defaultBranch } = manifest;
   if (manifest.rehearsal !== true && isolated) throw new Error('生产换仓不允许用隔离 HOME');
+  if (routerRelease) checkRouterRelease(home, routerRelease);
   const steps = [];
   const edit = (file, transform) => {
     const previous = fileDigest(localPath(home, file));
@@ -155,8 +166,23 @@ export function readMergeMini(manifest, options, { skillSha, verifyMergeVersion,
     if (!Array.isArray(values) || !values.includes(oldRepo)) throw new Error(name + ' 未包含旧仓');
     if (!values.includes(newRepo)) values.push(newRepo);
   };
-  editJson('mivo-gh-router/praisebuild/config.json', (router) => {
-    if (router.routes?.writes !== true && typeof router.routes?.writes !== 'object') throw new Error('PraiseBuild 写入路由未启用');
+  const routerRoot = 'mivo-gh-router';
+  const buildRoot = routerRoot + '/praisebuild';
+  for (const directory of [routerRoot, buildRoot]) {
+    for (const flag of ['DISABLED', 'WRITES_DISABLED']) {
+      const relative = directory + '/' + flag;
+      if (fs.existsSync(localPath(home, relative, { missing: true }))) throw new Error('PraiseBuild 被 ' + relative + ' 阻断');
+    }
+  }
+  editJson(buildRoot + '/config.json', (router) => {
+    if (router.routes?.writes !== true) throw new Error('PraiseBuild 写入路由未启用');
+    if (router.routes?.adminRead !== true) throw new Error('PraiseBuild adminRead 路由未启用');
+    if (Object.hasOwn(router, 'writePermissions') && router.writePermissions?.issues !== 'write') {
+      throw new Error('PraiseBuild writePermissions 缺少 issues: write');
+    }
+    if (Object.hasOwn(router, 'tokenPermissions') && router.tokenPermissions?.administration !== 'read') {
+      throw new Error('PraiseBuild tokenPermissions 缺少 administration: read');
+    }
     const id = praiseBuildId ?? manifest.rehearsalInstallationIds?.praisebuild;
     if (!Number.isSafeInteger(id) || router.installationId !== id) throw new Error('PraiseBuild 新仓不在现行 installation 下；不改旧仓路由');
     addRepo(router.repos, 'PraiseBuild repos');
