@@ -39,7 +39,7 @@ function makeRoot({ runnerSummary }) {
   copyFileSync(join(SERVER_DIR, '..', '..', 'review-pr', 'config', 'pr-rules.json'), join(root, 'review-pr', 'config', 'pr-rules.json'));
   const reviewRoot = join(SERVER_DIR, '..', '..', 'review-pr');
   cpSync(join(reviewRoot, 'config', 'repos'), join(root, 'review-pr', 'config', 'repos'), { recursive: true });
-  for (const file of ['lib.mjs', 'runtime-io.mjs']) copyFileSync(join(reviewRoot, 'scripts', file), join(root, 'review-pr', 'scripts', file));
+  for (const file of ['lib.mjs', 'runtime-io.mjs', 'repo-profile.mjs']) copyFileSync(join(reviewRoot, 'scripts', file), join(root, 'review-pr', 'scripts', file));
   copyFileSync(join(scripts, 'vendor', 'gh-app-classify.mjs'), join(root, 'review-pr', 'scripts', 'vendor', 'gh-app-classify.mjs'));
   writeFileSync(join(root, 'review-pr', 'scripts', 'finish-reviewed-pr.mjs'), `import { readFileSync, writeFileSync } from 'node:fs';
 const out = JSON.parse(readFileSync(process.env.STUB_FINISH, 'utf8'));

@@ -52,7 +52,7 @@ function makeRoot() {
   copyFileSync(join(SERVER_DIR, '..', '..', 'review-pr', 'config', 'pr-rules.json'), join(root, 'review-pr', 'config', 'pr-rules.json'));
   const reviewRoot = join(SERVER_DIR, '..', '..', 'review-pr');
   cpSync(join(reviewRoot, 'config', 'repos'), join(root, 'review-pr', 'config', 'repos'), { recursive: true });
-  for (const file of ['lib.mjs', 'runtime-io.mjs']) copyFileSync(join(reviewRoot, 'scripts', file), join(root, 'review-pr', 'scripts', file));
+  for (const file of ['lib.mjs', 'runtime-io.mjs', 'repo-profile.mjs']) copyFileSync(join(reviewRoot, 'scripts', file), join(root, 'review-pr', 'scripts', file));
   // review.mjs 读分流日志汇总用的 gh-read-route.mjs(及它搬运的分类器)。
   mkdirSync(join(root, 'review-pr', 'scripts', 'vendor'), { recursive: true });
   copyFileSync(join(SERVER_DIR, '..', '..', 'review-pr', 'scripts', 'gh-read-route.mjs'), join(root, 'review-pr', 'scripts', 'gh-read-route.mjs'));

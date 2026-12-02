@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { SKILL_ROOT } from './common.mjs';
-import { readRepoProfile } from '../../review-pr/scripts/lib.mjs';
+import { readRepoProfile } from '../../review-pr/scripts/repo-profile.mjs';
 
 export const LEGACY_REPO = 'xindong/mivo-canvas-plugin';
 export const LEGACY_PROFILE = readRepoProfile(LEGACY_REPO);

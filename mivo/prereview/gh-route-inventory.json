@@ -18,7 +18,8 @@
  },
  "routingContext": {
   "repos": [
-   "xindong/mivo-canvas-plugin"
+   "xindong/mivo-canvas-plugin",
+   "xindong/cindy-mivo-plugin"
   ],
   "routes": {
    "adminRead": true,
@@ -966,11 +967,11 @@
    ]
   },
   {
-   "id": "round.run_gh.1bae7d229e",
+   "id": "round.run_gh.8b66cb29f5",
    "source": {
     "file": "mivo/prereview/round.mjs",
     "callee": "run:gh",
-    "sig": "1bae7d229e",
+    "sig": "8b66cb29f5",
     "count": 1
    },
    "flows": [
@@ -986,15 +987,29 @@
       "repos/xindong/mivo-canvas-plugin/issues/7/labels/review%3Amerge-ready"
      ],
      "expected": "app-write"
+    },
+    {
+     "name": "new-repo",
+     "argv": [
+      "api",
+      "--method",
+      "DELETE",
+      "repos/xindong/cindy-mivo-plugin/issues/7/labels/mivo-review%3Amerge-ready"
+     ],
+     "expected": "user",
+     "keep": {
+      "category": "write-not-allowlisted",
+      "reason": "xindong/mivo-canvas-plugin#1752 的 Mini 写白名单不含新仓的 mivo-review:merge-ready；迁移前需扩展 App 路由。"
+     }
     }
    ]
   },
   {
-   "id": "round.run_gh.69b9480e93",
+   "id": "round.run_gh.642627cf81",
    "source": {
     "file": "mivo/prereview/round.mjs",
     "callee": "run:gh",
-    "sig": "69b9480e93",
+    "sig": "642627cf81",
     "count": 1
    },
    "flows": [
@@ -1010,6 +1025,20 @@
       "repos/xindong/mivo-canvas-plugin/issues/7/labels/review%3Amerge-ready"
      ],
      "expected": "app-write"
+    },
+    {
+     "name": "new-repo",
+     "argv": [
+      "api",
+      "--method",
+      "DELETE",
+      "repos/xindong/cindy-mivo-plugin/issues/7/labels/mivo-review%3Amerge-ready"
+     ],
+     "expected": "user",
+     "keep": {
+      "category": "write-not-allowlisted",
+      "reason": "xindong/mivo-canvas-plugin#1752 的 Mini 写白名单不含新仓的 mivo-review:merge-ready；迁移前需扩展 App 路由。"
+     }
     }
    ]
   },
@@ -1789,11 +1818,11 @@
    ]
   },
   {
-   "id": "context.gh.35d8ffcaa9",
+   "id": "context.gh.6dee4551f9",
    "source": {
     "file": "review-pr/scripts/context.mjs",
     "callee": "gh",
-    "sig": "35d8ffcaa9",
+    "sig": "6dee4551f9",
     "count": 1
    },
    "flows": [
@@ -2401,11 +2430,11 @@
    ]
   },
   {
-   "id": "lib.ghFn.9425db062d",
+   "id": "lib.ghFn.fce46069f8",
    "source": {
     "file": "review-pr/scripts/lib.mjs",
     "callee": "ghFn",
-    "sig": "9425db062d",
+    "sig": "fce46069f8",
     "count": 1
    },
    "flows": [
@@ -2432,6 +2461,45 @@
      "keep": {
       "category": "unreachable-under-config",
       "reason": "Team 成员/权限读取只在 maintainerSource=team(CODEOWNERS 根 Team)时走;Mivo 配置固定为 allowlist"
+     }
+    }
+   ]
+  },
+  {
+   "id": "lib.fetchPaginatedRestItems.479b09764f",
+   "source": {
+    "file": "review-pr/scripts/lib.mjs",
+    "callee": "fetchPaginatedRestItems",
+    "sig": "479b09764f",
+    "count": 1
+   },
+   "flows": [
+    "mini",
+    "server"
+   ],
+   "cases": [
+    {
+     "name": "new-repo-admins",
+     "argv": [
+      "api",
+      "--method",
+      "GET",
+      "--paginate",
+      "--slurp",
+      "repos/xindong/cindy-mivo-plugin/collaborators",
+      "-f",
+      "affiliation=all",
+      "-f",
+      "permission=admin",
+      "-f",
+      "per_page=100"
+     ],
+     "expected": "user",
+     "serverRoute": "user",
+     "legacyServerRoute": "user",
+     "keep": {
+      "category": "repo-admin-list",
+      "reason": "服务器用 PraiseBuild 管理读令牌；Mini 新仓的管理端点需在迁移前配置 App 路由。"
      }
     }
    ]
@@ -4078,11 +4146,11 @@
    ]
   },
   {
-   "id": "pr-write-guard.api_gh.9059e977a1",
+   "id": "pr-write-guard.api_gh.1c1a1a05bb",
    "source": {
     "file": "review-pr/scripts/pr-write-guard.mjs",
     "callee": "api.gh",
-    "sig": "9059e977a1",
+    "sig": "1c1a1a05bb",
     "count": 1
    },
    "flows": [
@@ -4492,11 +4560,11 @@
    ]
   },
   {
-   "id": "request-changes-reviewed-pr.fetchRestPages.2bf97f1650",
+   "id": "request-changes-reviewed-pr.fetchRestPages.a1ed08d5e2",
    "source": {
     "file": "review-pr/scripts/request-changes-reviewed-pr.mjs",
     "callee": "fetchRestPages",
-    "sig": "2bf97f1650",
+    "sig": "a1ed08d5e2",
     "count": 1
    },
    "flows": [
@@ -4761,11 +4829,11 @@
    ]
   },
   {
-   "id": "signoff-hold.writeGh.13489e0ba2",
+   "id": "signoff-hold.writeGh.d28d1f97db",
    "source": {
     "file": "review-pr/scripts/signoff-hold.mjs",
     "callee": "writeGh",
-    "sig": "13489e0ba2",
+    "sig": "d28d1f97db",
     "count": 1
    },
    "flows": [

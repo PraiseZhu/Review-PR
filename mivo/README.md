@@ -789,6 +789,8 @@ Mini 按实例配置的 `targetRepo`，服务器按派发入参 `target_repo`，
 
 新仓的 `canvas`、`joint` 要有交接，`mivo`、`docs` 只提示。新仓的七个同名状态标签由 `mivo-policy` / `mivo-verify` 管理；审查机不建、不改、不贴、不摘，继续以当前提交的检查和评审事实判门。`--drift`、`--preview` 用清单中 `newRepo` 的档案；可用 `--new-ref` 只读验证尚未合入的链路分支。
 
+新仓维护者从 GitHub 仓库 admin 权限读取。读取失败不授予维护者权限，审查报告会写明。只有非 admin 作者改到 UI 路径（排除档案中列出的路径）才需要产品确认；已绑定的 GitHub 确认 issue 和可信 Slack 同步评论都可放行。服务器用 PraiseBuild 发布并核对当前提交的 `mivo-review:merge-ready`；换仓前须由 #265 验证 Mini 的 admin 权限读取和自有标签操作走 PraiseBuild，失败则不转 live。Slack 同步由 `xindong/cindy-mivo-plugin#26` 上线。
+
 实例名保持 `mivo`：心跳、主备 key 状态（`round.mjs` 只在 `instance=mivo` 且 `mode=live` 时写）、换版本的状态路径 `state/mivo/mivo` 都认这个名字。新建仓（PR 号从 1 开始）时旧状态按 PR 号存，必须先整体归档 `state/mivo` 和 `repos/mivo`，否则新 #5 会读到旧 #5 的记录；GitHub 转移（编号保留）只改镜像的 origin。
 
 `--preview`、`--drift`、`--plan` 和不加 `--yes` 的 `--apply` 都只读：

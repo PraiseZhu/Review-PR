@@ -663,6 +663,7 @@ async function main() {
     log('wake-held-skip', { reason: error.message.slice(0, 200) });
   }
   const openIssues = busyAtStart ? wakeHeldPrs(busyAtStart) : undefined;
+  dropSupersededMergeReady(openIssues, busyAtStart);
   sweepBypassReminders();
   sweepClosedPrLabels();
   for (const [markerName, options] of [['protected-hold-wake.json', {}], ['protected-author-release-wake.json', {}],
@@ -842,7 +843,9 @@ async function admitLoop(token, digest, drives) {
 }
 
 async function admitRound(token, digest, drives, slots) {
-  const openIssues = wakeHeldPrs(busyPrs());
+  const busy = busyPrs();
+  const openIssues = wakeHeldPrs(busy);
+  dropSupersededMergeReady(openIssues, busy);
   // 维护者名单只读比对一次(不写快照:快照按锁 token 命名、同一个锁只能写一次)。变了就停止接单,
   // 手上的轮次跑完退出,launchd 重启时 prepare 写新快照。
   const authority = admitScript(['--authority-only']);
@@ -1199,6 +1202,7 @@ async function handleTask(ctx, task) {
     head: task.head, ghFn: (args) => ghRead(args, { allowFail: true }) });
   const decision = decideGate(live);
   const result = { outcome: decision.outcome, reason: decision.reason, errors: [], warnings: [], gate: { stage: decision.stage, actions: decision.actions } };
+  if (live.signoff?.authority?.permissionReadError) result.warnings.push(live.signoff.authority.permissionReadError);
   if (handoffMode.warning) result.warnings.push(handoffMode.warning);
   if (live.mivoHandoff.facts?.readError) result.warnings.push(`交接事实读不到:${live.mivoHandoff.facts.readError}`);
   const dry = CONFIG.mode === 'dry-run';
@@ -1661,18 +1665,20 @@ function syncDisplayLabels(live, task, result) {
 //     门禁重新全过后,判门回到送审阶段,服务器沿用结论(同 head 走复用)再把标签加回来。
 //   - 代码扫描 / 质量门稳定不通过(CodeQL neutral / failure,2026-10-18 #1025):只在前两类都没发现问题时才读一次
 //     (规则按 base 缓存 30 分钟,head 上的 check run 一次 REST,不碰 GraphQL);进行中、缺失、读不到不摘,避免来回加摘。
-function dropStaleMergeReady(live, task, result, decision) {
-  if (!ownsLabel(CONFIG.profile, MERGE_READY_LABEL)) return;
-  if (!(live.meta?.labels ?? []).includes(MERGE_READY_LABEL)) return;
+function dropStaleMergeReady(live, task, result, decision, { headOnly = false } = {}) {
+  const label = CONFIG.profile.mergeReadyLabel ?? MERGE_READY_LABEL;
+  if (!ownsLabel(CONFIG.profile, label)) return;
+  if (!(live.meta?.labels ?? []).includes(label)) return;
   const record = loadStore().prs[task.pr];
   const headMatches = record?.cleanHead === task.head;
+  if (headOnly && headMatches) return;
   let gateReason = toStaleMergeReadyReason({ decision, meta: live.meta });
   if (headMatches && !gateReason) gateReason = toStaleMergeReadyReason({ decision, meta: live.meta, codeScan: readCodeScanGate(task) });
   if (headMatches && !gateReason) return;
   assertNotFenced();
-  const r = run('gh', ['api', '--method', 'DELETE', `repos/${CONFIG.targetRepo}/issues/${task.pr}/labels/${encodeURIComponent(MERGE_READY_LABEL)}`],
+  const r = run('gh', ['api', '--method', 'DELETE', `repos/${CONFIG.targetRepo}/issues/${task.pr}/labels/${encodeURIComponent(label)}`],
     { cwd: CONFIG.repoRoot, env: ENV, allowFail: true });
-  if (!r.ok && !/404/.test(r.stderr)) result.warnings.push(`review:merge-ready 没摘掉:${r.stderr.trim().slice(0, 200)}`);
+  if (!r.ok && !/404/.test(r.stderr)) result.warnings.push(`${label} 没摘掉:${r.stderr.trim().slice(0, 200)}`);
   else if (r.ok) log('merge-ready-dropped', { pr: task.pr, head: task.head, reason: gateReason ?? 'head-changed' });
 }
 
@@ -1682,16 +1688,33 @@ function dropStaleMergeReady(live, task, result, decision) {
 // 草稿编号来自 pre-check 候选名单的 skipped / admit-candidates 已读的快照(draftPrs)。摘成功后下一轮 issue 列表里就没有该标签,不会重复 DELETE;
 // 404 视为已摘;其它失败只记 merge-ready-drop-failed,不影响别的 PR 和接单。只在 live 模式。
 function dropDraftMergeReady(openIssues, draftPrs) {
-  if (CONFIG.mode !== 'live' || FENCED || !ownsLabel(CONFIG.profile, MERGE_READY_LABEL)) return;
+  const label = CONFIG.profile.mergeReadyLabel ?? MERGE_READY_LABEL;
+  if (CONFIG.mode !== 'live' || FENCED || !ownsLabel(CONFIG.profile, label)) return;
   try {
-    for (const pr of toDraftMergeReadyPrs({ issues: openIssues, draftPrs, label: MERGE_READY_LABEL })) {
-      const r = run('gh', ['api', '--method', 'DELETE', `repos/${CONFIG.targetRepo}/issues/${pr}/labels/${encodeURIComponent(MERGE_READY_LABEL)}`],
+    for (const pr of toDraftMergeReadyPrs({ issues: openIssues, draftPrs, label })) {
+      const r = run('gh', ['api', '--method', 'DELETE', `repos/${CONFIG.targetRepo}/issues/${pr}/labels/${encodeURIComponent(label)}`],
         { cwd: CONFIG.repoRoot, env: ENV, allowFail: true });
       if (r.ok) log('merge-ready-dropped', { pr, reason: 'draft' });
       else if (!/404/.test(r.stderr)) log('merge-ready-drop-failed', { pr, reason: 'draft', error: r.stderr.trim().slice(0, 200) });
     }
   } catch (error) {
     log('merge-ready-drop-failed', { reason: 'draft', error: String(error?.message ?? error).slice(0, 200) });
+  }
+}
+
+function dropSupersededMergeReady(openIssues, busy) {
+  const label = CONFIG.profile.mergeReadyLabel;
+  if (CONFIG.mode !== 'live' || FENCED || !label || !ownsLabel(CONFIG.profile, label) || !busy) return;
+  const candidates = (openIssues ?? []).filter((issue) => issue.pull_request && !busy.has(issue.number) && issue.labels?.some((entry) => entry.name === label));
+  if (!candidates.length) return;
+  const heads = currentHeads({ fresh: true });
+  if (!heads) return;
+  for (const { number: pr } of candidates) {
+    const head = heads.get(pr);
+    if (!head) continue;
+    const result = { warnings: [] };
+    dropStaleMergeReady({ meta: { labels: [label] } }, { pr, head }, result, null, { headOnly: true });
+    for (const warning of result.warnings) log('merge-ready-drop-failed', { pr, reason: 'head-changed', error: warning });
   }
 }
 
@@ -1992,12 +2015,12 @@ function runMatchesDispatch(runId, pr, dispatchId) {
 }
 
 // PR 当前 head:最多 3 分钟查一次全部开着的 PR(一次分页调用),失败沿用上一次的结果。
-function currentHeads() {
-  if (HEADS.atMs && Date.now() - HEADS.atMs < ADMIT_INTERVAL_MS) return HEADS.map;
+function currentHeads({ fresh = false } = {}) {
+  if (!fresh && HEADS.atMs && Date.now() - HEADS.atMs < ADMIT_INTERVAL_MS) return HEADS.map;
   HEADS.atMs = Date.now();
   const r = ghRead(['api', '--paginate', '--slurp', `repos/${CONFIG.targetRepo}/pulls?state=open&per_page=100`], { allowFail: true, timeoutMs: 60_000 });
-  if (!r.ok) { log('heads-skip', { reason: String(r.stderr || r.error || '').trim().slice(0, 200) }); return HEADS.map; }
-  try { HEADS.map = new Map(JSON.parse(r.stdout).flat().map((pr) => [Number(pr.number), pr.head?.sha])); } catch { /* 读不懂沿用上次 */ }
+  if (!r.ok) { log('heads-skip', { reason: String(r.stderr || r.error || '').trim().slice(0, 200) }); return fresh ? null : HEADS.map; }
+  try { HEADS.map = new Map(JSON.parse(r.stdout).flat().map((pr) => [Number(pr.number), pr.head?.sha])); } catch { if (fresh) return null; }
   return HEADS.map;
 }
 
@@ -2185,7 +2208,8 @@ function collectServerRun(ctx, entry, active) {
     ...(completedRun ? { completedRuns: toCompletedRunsRecord(loadStore().prs[task.pr]?.completedRuns, task.head) } : {}),
     ...(server.reviewed && server.mivo?.reportComplete ? { lastCompleteRunId: entry.runId } : {}),
     ...finalFullStorePatch({ server, head: task.head, record: loadStore().prs[task.pr] ?? {}, runId: entry.runId }),
-    ...(server.reviewClean && ['review-only', 'approval'].includes(server.outcome) ? { cleanHead: task.head } : {}),
+    ...(CONFIG.profile?.mergeReadyLabel ? { cleanHead: server.mivo?.mergeReadyHead === task.head ? task.head : null } :
+      (server.reviewClean && ['review-only', 'approval'].includes(server.outcome) ? { cleanHead: task.head } : {})),
     // 服务器评估的代码扫描三态:wakeCodeScanPrs 的对照基线。
     ...toCodeScanRecord({ codeScan: server.mivo?.codeScan, head: task.head, base: task.baseRefName, completed: completedRun, at: nowIso() }),
   });
