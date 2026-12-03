@@ -1,0 +1,348 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { toManifest } from './cutover-lib.mjs';
+import { mergeChecks, mergeApprovals, readCutoverPr, readReviewSkillSha, readyLabel, toMergeGitHubPlan, toReviewShutdown } from './cutover-apply-github.mjs';
+import { checkRouterRelease, executeMini, miniPlist, prepareMiniStep, readMergeMini, toMonitorScript, toSweeperScript, undoMini } from './cutover-apply-mini.mjs';
+import { readJournal, runMergeCutover, runRollback } from './cutover-apply.mjs';
+import { toRunnerBatch, waitForSeats } from './cutover-apply-server.mjs';
+import { checkMergeIntakePolicy, verifySelfTestResult } from './cutover-apply-merge.mjs';
+import { toCutoverInventory } from './cutover-apply-cindy.mjs';
+import { praiseBuildProbes, verifyPraiseBuildRoutes } from './cutover-apply-praisebuild.mjs';
+
+const cli = fileURLToPath(new URL('./cutover.mjs', import.meta.url));
+const oldRepo = 'xindong/mivo-canvas-plugin';
+const newRepo = 'xindong/cindy-mivo-plugin';
+const skillSha = 'b'.repeat(40);
+const head = 'a'.repeat(40);
+const manifest = toManifest(JSON.stringify({ version: 1, oldRepo, newRepo, kind: 'fresh', rulesMode: 'merge', mergeRules: [mergeChecks, mergeApprovals],
+  reviewPr: 23, slackPr: 26, selfTestPr: 100, migrationStart: '2026-01-01T00:00:00Z',
+  server: { issue: 24, firstBatch: 5, seats: 40, timeoutSeconds: 1 } }));
+const slack = ['merge-thanks.yml', 'slack-issue-inbound.yml'];
+const workflows = (names, state) => names.map((file) => ({ path: '.github/workflows/' + file, state }));
+const vars = (values) => Object.entries(values).map(([name, value]) => ({ name, value }));
+const labels = (names) => names.map((name) => ({ name, color: 'cccccc' }));
+
+function fixture() {
+  return { oldRules: [{ name: 'never copy' }], newRules: [{ name: 'trunk-guard' }, { name: 'mivo-team-boundaries' }],
+    oldVariables: vars({ MIVO_SLACK_CHANNEL_ID: 'C_TEST', MIVO_SLACK_INBOUND_ENABLED: 'true', MIVO_REVIEW_SKILL_SHA: 'a'.repeat(40) }),
+    newVariables: [], oldLabels: labels(['keep', 'create', 'review:merge-ready', 'status:ci-running']), newLabels: labels(['keep']),
+    oldWorkflows: workflows([...slack, 'merge-thanks-stage.yml', 'review-pr.yml', 'review-model-check.yml', 'review-watchdog.yml', 'pr-handoff.yml'], 'active'),
+    newWorkflows: [], secrets: [], environmentSecrets: [], branchPolicies: [], environment: null, issues: [] };
+}
+
+test('SC3/SC11/SC12/SC13: only additive labels and A/B rules; old Slack off before new activation; old review shutdown excludes handoff', () => {
+  const state = fixture();
+  const prs = { skillSha, reviewPr: { head }, slackPr: { head } };
+  const active = toMergeGitHubPlan(manifest, state, prs).filter(({ skip }) => !skip);
+  const methods = active.map(({ operation }) => operation);
+  assert.deepEqual(methods.filter(({ endpoint }) => endpoint?.includes('rulesets')).map(({ body }) => body), [mergeChecks, mergeApprovals]);
+  assert.deepEqual(methods.filter(({ endpoint }) => endpoint?.endsWith('/labels')).map(({ body }) => body.name), ['create', readyLabel]);
+  assert.deepEqual(mergeApprovals.bypass_actors.map(({ actor_type, actor_id }) => [actor_type, actor_id]), [['RepositoryRole', 5], ['Integration', 5642127]]);
+  assert.equal(methods.find(({ body }) => body?.name === 'MIVO_REVIEW_SKILL_SHA').body.value, skillSha);
+  assert.equal(methods[0].pr, 23);
+  const later = methods.findIndex(({ pr }) => pr === 26);
+  assert.ok(methods.findIndex(({ endpoint }) => endpoint?.endsWith('merge-thanks-stage.yml/disable')) < later);
+  assert.ok(methods.findIndex(({ endpoint }) => endpoint?.endsWith('slack-issue-inbound.yml/enable')) > later);
+  assert.equal(methods.find(({ secret }) => secret === 'MIVO_SLACK_BOT_TOKEN').source, 'SLACK_MIVO_BOT_TOKEN');
+  assert.deepEqual(toReviewShutdown(manifest, state).map(({ target }) => target.split('/').at(-1)),
+    ['review-pr.yml', 'review-model-check.yml', 'review-watchdog.yml']);
+  state.newRules[1].enforcement = 'active';
+  assert.throws(() => toMergeGitHubPlan(manifest, state, prs), /mivo-team-boundaries 已启用/);
+  state.newRules[1].enforcement = 'disabled';
+  state.newRules.push({ name: mergeChecks.name, body: { ...mergeChecks, enforcement: 'disabled' } });
+  assert.throws(() => toMergeGitHubPlan(manifest, state, prs), /同名但内容不符/);
+});
+
+test('SC3: repeated GitHub stage preserves live mode and produces no writes', () => {
+  const state = fixture();
+  for (const body of [mergeChecks, mergeApprovals]) state.newRules.push({ name: body.name, body });
+  state.oldVariables = vars({ MIVO_SLACK_CHANNEL_ID: 'C_TEST', MIVO_SLACK_INBOUND_ENABLED: 'false' });
+  state.newVariables = vars({ MIVO_SLACK_CHANNEL_ID: 'C_TEST', MIVO_SLACK_INBOUND_ENABLED: 'true', MIVO_REVIEW_MODE: 'live',
+    MIVO_REVIEW_RUNNER_LABEL: 'mivo-review', MIVO_REVIEW_SKILL_SHA: skillSha, MIVO_REVIEW_WATCHDOG_ISSUE: '50' });
+  state.newLabels = labels(['keep', 'create', readyLabel]);
+  state.oldWorkflows = workflows([...slack, 'merge-thanks-stage.yml'], 'disabled_manually');
+  state.newWorkflows = workflows(slack, 'active');
+  state.environment = { deployment_branch_policy: { protected_branches: false, custom_branch_policies: true } };
+  state.branchPolicies = [{ id: 1, name: 'main', type: 'branch' }];
+  state.secrets = ['LITELLM_CREDENTIALS_JSON', 'PRAISEBUILD_PRIVATE_KEY', 'PRAISEREVIEW_PRIVATE_KEY'].map((name) => ({ name }));
+  state.environmentSecrets = ['MIVO_SLACK_BOT_TOKEN', 'MIVO_CHANGELOG_PAT', 'MIVO_CHANGELOG_LLM_KEY'].map((name) => ({ name }));
+  state.issues = [{ number: 50, state: 'open', body: '<!-- mivo-review-cutover:watchdog -->' }];
+  const merged = { head, merged: true };
+  assert.ok(toMergeGitHubPlan(manifest, state, { skillSha, reviewPr: merged, slackPr: merged }).every(({ skip }) => skip));
+});
+
+test('SC4/SC12: read only, rejects unsafe PR and missing profile', () => {
+  const repo = { full_name: newRepo };
+  const pr = { state: 'open', mergeable: true, mergeable_state: 'clean', base: { ref: 'main', repo }, head: { sha: head } };
+  let completed = true;
+  let cutoff = '2026-01-01T00:00:00Z';
+  let exists = true;
+  const read = ({ method, endpoint }) => {
+    assert.equal(method, 'GET');
+    if (endpoint.endsWith('/pulls/23')) return pr;
+    if (endpoint.includes('/check-runs')) return [{ check_runs: [{ name: 'mivo-verify', app: { id: 15368 }, status: completed ? 'completed' : 'in_progress', conclusion: 'success' }] }];
+    if (endpoint.includes('/statuses')) return [[{ context: 'mivo-policy', creator: { login: 'github-actions[bot]' }, state: 'success' }]];
+    if (endpoint.includes('/.github/mivo-review/')) return { content: Buffer.from(JSON.stringify({ handoff: { enforceFrom: cutoff } })).toString('base64') };
+    if (endpoint.endsWith('/commits/main')) return { sha: skillSha };
+    if (endpoint.includes('/profile.json')) return exists ? { type: 'file', content: Buffer.from(JSON.stringify({ mergeReadyLabel: readyLabel })).toString('base64') } : {};
+    assert.fail(endpoint);
+  };
+  assert.deepEqual(readCutoverPr(manifest, 23, { read }), { head, merged: false });
+  pr.draft = true;
+  assert.throws(() => readCutoverPr(manifest, 23, { read }), /#23.*Draft/);
+  pr.draft = false;
+  completed = false;
+  assert.throws(() => readCutoverPr(manifest, 23, { read }), /#23.*未全绿/);
+  completed = true;
+  cutoff = '2025-12-01T00:00:00Z';
+  assert.throws(() => readCutoverPr(manifest, 23, { read }), /#23.*enforceFrom/);
+  assert.equal(readReviewSkillSha(manifest, read), skillSha);
+  exists = false;
+  assert.throws(() => readReviewSkillSha(manifest, read), /未含新仓档案/);
+});
+
+test('SC2: unconfirmed commands leave fresh HOME and TMPDIR untouched even when read-only GitHub checks fail', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'merge-cutover-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, 'manifest.json');
+  fs.writeFileSync(file, JSON.stringify(manifest));
+  for (const [index, [expected, ...argv]] of [[0, '--plan'], [0, '--plan', '--json'], [0, '--apply', 'all'],
+    [0, '--apply', 'github'], [0, '--apply', 'mini'], [1, '--preview'], [2, '--drift']].entries()) {
+    const home = fs.mkdirSync(path.join(root, 'home-' + index), { recursive: true });
+    const tmp = fs.mkdirSync(path.join(root, 'tmp-' + index), { recursive: true });
+    const result = spawnSync(process.execPath, [cli, '--manifest', file, ...argv],
+      { encoding: 'utf8', env: { HOME: home, TMPDIR: tmp, PATH: '' } });
+    assert.equal(result.status, expected, result.stderr + result.stdout);
+    assert.deepEqual(fs.readdirSync(home), []);
+    assert.deepEqual(fs.readdirSync(tmp), []);
+    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), manifest);
+  }
+});
+
+test('SC7: only a clean full dry-run report on the same head, skill and first-batch runner passes', () => {
+  const result = { pr: 100, head, enteredReview: true, reviewed: true, reviewClean: true, errors: [],
+    mivo: { targetRepo: newRepo, skillSha, reportComplete: true, serverMode: 'dry-run', runnerName: 'mivo-review-l20-1-5' } };
+  const binding = { manifest, head, skillSha, firstBatch: 5 };
+  assert.equal(verifySelfTestResult(result, binding), true);
+  for (const patch of [{ head: skillSha }, { reviewClean: false }, { mivo: { ...result.mivo, runnerName: 'mivo-review-l20-1-6' } }]) {
+    assert.equal(verifySelfTestResult({ ...result, ...patch }, binding), false);
+  }
+});
+
+test('SC7: PraiseBuild probes use the exact new-repo requests and reject personal-account routes', () => {
+  const probes = praiseBuildProbes(manifest.selfTestPr);
+  assert.deepEqual(probes.map(({ argv }) => argv), [
+    ['api', 'repos/xindong/cindy-mivo-plugin/collaborators', '--method', 'GET', '--paginate', '--slurp',
+      '-f', 'affiliation=all', '-f', 'permission=admin', '-f', 'per_page=100'],
+    ['api', 'repos/xindong/cindy-mivo-plugin/issues/100/labels', '--method', 'POST', '-f', 'labels[]=mivo-review:merge-ready'],
+    ['api', 'repos/xindong/cindy-mivo-plugin/issues/100/labels/mivo-review%3Amerge-ready', '--method', 'DELETE'],
+  ]);
+  const explain = (home, argv) => {
+    assert.equal(home, '/example-mini');
+    return { app: 'praisebuild', route: argv[3] === 'GET' ? 'app' : 'app-write', category: 'issues' };
+  };
+  const binding = { home: '/example-mini', manifest, explain };
+  assert.doesNotThrow(() => verifyPraiseBuildRoutes(binding));
+  for (const route of ['user', 'app>user']) {
+    assert.throws(() => verifyPraiseBuildRoutes({ ...binding, explain: () => ({ app: 'praisebuild', route }) }), /读协作者权限.*保留 dry-run/);
+  }
+  assert.throws(() => verifyPraiseBuildRoutes({ ...binding, explain: (home, argv) =>
+    argv[3] === 'DELETE' ? { app: 'other', route: 'app-write', category: 'issues' } : explain(home, argv) }), /撤接单标签.*保留 dry-run/);
+  assert.throws(() => verifyPraiseBuildRoutes({ ...binding, manifest: { ...manifest, newRepo: oldRepo } }), /仅限本次新仓/);
+});
+
+test('SC8: ordered, token-free batches, with timeout naming missing seats', async () => {
+  for (const [batch, span] of [[1, '1-5'], [2, '6-40']]) {
+    const { body } = toRunnerBatch(manifest, batch);
+    assert.ok(body.indexOf('撤销老仓 ' + oldRepo) < body.indexOf('--dry-run'));
+    assert.match(body, new RegExp('座位 ' + span));
+    assert.ok(body.indexOf('--dry-run') < body.indexOf('--verify'));
+  }
+  const runner = (number, status = 'online', name = 'mivo-review') => ({ name: 'mivo-review-l20-1-' + number, status, labels: [{ name }] });
+  const read = ({ method }) => {
+    assert.equal(method, 'GET');
+    return [{ runners: [runner(1), runner(2), runner(3), runner(4), runner(5, 'offline'), runner(6)] }];
+  };
+  let now = 0;
+  await assert.rejects(waitForSeats(manifest, 1, { read, now: () => now, pause: (ms) => { now += ms; } }), /#24.*l20-1-5/);
+  const online = Array.from({ length: 5 }, (_, index) => runner(index + 1));
+  await assert.rejects(waitForSeats(manifest, 1, { read: () => [{ runners: online }] }), /新老仓同时在线/);
+  await waitForSeats(manifest, 1, { read: ({ endpoint }) => [{ runners: endpoint.includes(newRepo) ? online : [] }] });
+});
+
+test('SC5/SC9: Mini target lookup uses config / per-worktree origin; known inventory gaps stay visible', () => {
+  const oldScript = "const REPO = '" + oldRepo + "';\nconst q = 'query{repository(owner:\"xindong\",name:\"mivo-canvas-plugin\")}';";
+  const patched = toMonitorScript(oldScript, oldRepo);
+  assert.match(patched, /workflowRepo/);
+  assert.match(patched, /JSON.stringify\(cutoverOwner\)/);
+  assert.doesNotThrow(() => new Function(patched));
+  const sweep = 'function prState(n) { return ghJson(["--repo", REPO, "--json", "state,mergedAt"]); }\n' +
+    'function a() { const branch = \x60watch/pr-${n}\x60;\n    const st = prState(n); }\n' +
+    'function b() { const dir = join(LEGACY_DIR, name);\n    const st = prState(n); }\n' +
+    'function c() { const n = m[1];\n    const st = prState(n); }';
+  const output = toSweeperScript(sweep, oldRepo, newRepo);
+  assert.doesNotThrow(() => new Function(output));
+  assert.match(output, /prState\(n, wt\)/);
+  assert.match(output, /prState\(n, dir\)/);
+  const inventory = toCutoverInventory();
+  assert.match(inventory.devices['Cindy Linux'], /离线/);
+  assert.deepEqual(inventory.external.map(({ issue }) => issue), [58, 48]);
+  for (const row of inventory.tasks) assert.ok(row.id && row.original && row.next && ['改', '核对', '不迁移', '保留'].includes(row.disposition));
+});
+
+test('Mini 写入前挡住不匹配的接单标签、写入者和非 admin 批准门', () => {
+  const auto_intake = { label: readyLabel, label_actors: ['praisebuild[bot]'] };
+  const policy = { auto_intake, mivo_require_non_admin_approval: true };
+  assert.doesNotThrow(() => checkMergeIntakePolicy(policy));
+  assert.throws(() => checkMergeIntakePolicy({ ...policy, auto_intake: { ...auto_intake, label: 'review:merge-ready' } }), /标签未对齐/);
+  assert.throws(() => checkMergeIntakePolicy({ ...policy, auto_intake: { ...auto_intake, label_actors: ['praisebuild[bot]', 'github-actions[bot]'] } }), /写入者必须仅为/);
+  assert.throws(() => checkMergeIntakePolicy({ ...policy, mivo_require_non_admin_approval: false }), /未启用.*批准门/);
+  assert.throws(() => checkMergeIntakePolicy({ auto_intake }), /未启用.*批准门/);
+});
+
+test('SC14: Mini 校验三个分流目录的固定版本和可执行文件', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cutover-router-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  for (const app of ['praisebuild', 'praisewatch', 'praisetriage']) {
+    const dir = path.join(home, 'mivo-gh-router', app);
+    fs.mkdirSync(path.join(dir, 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'bin/gh'), '', { mode: 0o755 });
+    fs.writeFileSync(path.join(dir, 'VERSION'), skillSha + '\n');
+  }
+  checkRouterRelease(home, skillSha);
+  const watch = path.join(home, 'mivo-gh-router/praisewatch');
+  fs.writeFileSync(path.join(watch, 'VERSION'), head + '\n');
+  assert.throws(() => checkRouterRelease(home, skillSha), /praisewatch.*VERSION/);
+  fs.writeFileSync(path.join(watch, 'VERSION'), skillSha + '\n');
+  fs.chmodSync(path.join(watch, 'bin/gh'), 0o644);
+  assert.throws(() => checkRouterRelease(home, skillSha), /praisewatch.*bin\/gh/);
+});
+
+test('Devin 与验收机不迁移；merge 演练只需 PraiseBuild，Vigil 分类仍迁', () => {
+  const rehearsal = toManifest(JSON.stringify({ ...manifest, rehearsal: true, rehearsalInstallationIds: { praisebuild: 17 } }));
+  assert.deepEqual(rehearsal.rehearsalInstallationIds, { praisebuild: 17 });
+  const inventory = toCutoverInventory();
+  assert.equal(inventory.devinExclusion.disposition, '不迁移');
+  assert.match(inventory.devinExclusion.reason, /2026-12-02/);
+  const tasks = inventory.tasks.filter(({ task }) => task.includes('Devin'));
+  assert.equal(tasks.length, 2);
+  for (const { disposition, original, next, reason } of tasks) {
+    assert.equal(disposition, '不迁移');
+    assert.equal(original, next);
+    assert.match(reason, /2026-12-02/);
+  }
+  const qa = inventory.mini.find(({ name }) => name === '验收机');
+  assert.equal(qa.disposition, '不迁移');
+  assert.match(qa.path, /praise-qa-gh\.sh,check-queue\.sh/);
+  assert.equal(inventory.mini.find(({ name }) => name === 'Vigil prio-sync').disposition, '改');
+});
+
+test('SC5/SC6: scoped fresh install archives just the instance and restores config, plist and old mirror bytes', async (t) => {
+  const tmp = fs.realpathSync(os.tmpdir());
+  const home = fs.mkdtempSync(path.join(tmp, 'cutover-mini-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const file = (name) => path.join(home, name);
+  const write = (name, value) => {
+    fs.mkdirSync(path.dirname(file(name)), { recursive: true });
+    fs.writeFileSync(file(name), typeof value === 'string' ? value : JSON.stringify(value), { mode: 0o640 });
+  };
+  const runGit = (repo, ...args) => {
+    const result = spawnSync('git', ['-C', file(repo), ...args], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const root = 'mivo-prereview';
+  const skill = root + '/skill';
+  const mirror = root + '/repos/mivo';
+  const config = root + '/config/mivo.json';
+  const monitor = root + '/monitor/scripts/schedule-checks/';
+  const router = 'mivo-gh-router/praisebuild/config.json';
+  const policy = 'praise-merge-runtime/config/policy.json';
+  const steward = '.config/pr-steward/profile.json';
+  const sweeper = 'Library/Application Support/CindyGlobal/owners/fixture/bots/bot_1792783177411_ze41n4/workspace/scripts/watch-cleanup.mjs';
+  const protectedPaths = [root + '/check-queue.sh', root + '/praise-qa-gh.sh', 'mivo-gh-router/praisewatch/config.json',
+    'mivo-gh-router/praisetriage/config.json', '_ops/lifeline-v3/config.json', '_ops/mivo-watcher/config/profile.json',
+    '_ops/issue-agent-code/preserved', '_ops/bug-doctor/preserved', 'product-rules/preserved'];
+  for (const name of protectedPaths) write(name, name + '\n');
+  for (const repo of [skill, mirror]) {
+    fs.mkdirSync(file(repo), { recursive: true });
+    runGit(repo, 'init', '-q', '-b', 'main');
+    runGit(repo, '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture', '--allow-empty');
+    runGit(repo, 'remote', 'add', 'origin', 'https://github.com/' + oldRepo + '.git');
+  }
+  write(config, '{"workflowRepo":"' + oldRepo + '","targetRepo":"' + oldRepo + '","mode":"live","workflowRef":"main"}\n');
+  write(miniPlist, 'old plist bytes');
+  write(root + '/state/mivo/state.json', 'old state');
+  const buildConfig = { installationId: 17, repos: [oldRepo], routes: { writes: true, adminRead: true },
+    writePermissions: { issues: 'write' }, tokenPermissions: { administration: 'read' } };
+  write(router, buildConfig);
+  write(policy, { repos: { [oldRepo]: { lane: 'mivo' } } });
+  write('praise-merge-runtime/VERSION', skillSha);
+  write(steward, { repos: [oldRepo], botScopes: ['PraiseZhu/*', oldRepo] });
+  write(manifest.prioRepoClassFile, { mivo: [oldRepo], exclude: [] });
+  write(monitor + 'mivo.mjs', "const REPO = '" + oldRepo + "';\nconst q = 'query{repository(owner:\"xindong\",name:\"mivo-canvas-plugin\")}';");
+  write(monitor + 'mivo-2.mjs', 'auto-update.mjs');
+  write(monitor + 'autofix-followup.mjs', 'AUTOFIX_LEDGER');
+  write(root + '/monitor/scripts/praisebuild-write/pb.mjs', 'Review-PR');
+  write(sweeper, 'function prState(n) { return ghJson(["--repo", REPO, "--json", "state,mergedAt"]); }\n' +
+    'function a() { const branch = \x60watch/pr-${n}\x60;\n    const st = prState(n); }\n' +
+    'function b() { const dir = join(LEGACY_DIR, name);\n    const st = prState(n); }\n' +
+    'function c() { const n = m[1];\n    const st = prState(n); }');
+  const original = new Map([...protectedPaths, config, miniPlist, router, policy, steward, manifest.prioRepoClassFile, sweeper, monitor + 'mivo.mjs',
+    root + '/state/mivo/state.json', mirror + '/.git/config'].map((name) => [name, fs.readFileSync(file(name))]));
+  const installer = file('installer');
+  write('installer', [
+    'set -eu', 'while [ "$#" -gt 0 ]; do case "$1" in --target-repo) target="$2"; shift;; --no-load) ;; *) shift;; esac; shift; done',
+    'git init -q "$HOME/mivo-prereview/repos/mivo"', 'git -C "$HOME/mivo-prereview/repos/mivo" remote add origin "https://github.com/$target.git"',
+    'mkdir -p "$HOME/mivo-prereview/state/mivo"',
+    'printf \'{"targetRepo":"%s","workflowRepo":"%s","mode":"dry-run","workflowRef":"main"}\\n\' "$target" "$target" > "$HOME/mivo-prereview/config/mivo.json"',
+    'printf "new plist" > "$HOME/Library/LaunchAgents/com.mivo.prereview.mivo.plist"',
+  ].join('\n'));
+  const rehearse = { ...manifest, rehearsal: true };
+  const options = { home, installer, isolated: true };
+  const deps = { skillSha, praiseBuildId: 17, readMergePolicy: () => ({ lane: 'mivo', mivo_integration: false }), verifyMergeVersion: () => true };
+  assert.throws(() => readMergeMini(rehearse, options, { ...deps, praiseBuildId: 18 }), /installation/);
+  for (const [change, message] of [
+    [{ routes: { writes: {}, adminRead: true } }, /写入路由未启用/],
+    [{ routes: { writes: true } }, /adminRead/],
+    [{ writePermissions: { actions: 'write' } }, /issues: write/],
+    [{ tokenPermissions: { metadata: 'read' } }, /administration: read/],
+  ]) {
+    write(router, { ...buildConfig, ...change });
+    assert.throws(() => readMergeMini(rehearse, options, deps), message);
+  }
+  write(router, buildConfig);
+  for (const base of ['mivo-gh-router', 'mivo-gh-router/praisebuild']) {
+    for (const flag of ['DISABLED', 'WRITES_DISABLED']) {
+      const marker = base + '/' + flag;
+      write(marker, '');
+      assert.throws(() => readMergeMini(rehearse, options, deps), new RegExp(marker));
+      fs.unlinkSync(file(marker));
+    }
+  }
+  assert.throws(() => readMergeMini(rehearse, options, { ...deps, verifyMergeVersion: () => false }), /未部署/);
+  const steps = readMergeMini(rehearse, options, deps);
+  assert.equal(await runMergeCutover({ manifest: rehearse, segment: 'mini', ...options,
+    prepare: (step, directory, index) => prepareMiniStep(step, home, directory, index),
+    execute: (kind, op) => { assert.equal(kind, 'mini'); executeMini(op, options); },
+    phases: (append) => append('mini', steps),
+  }), 0);
+  const current = JSON.parse(fs.readFileSync(file(config), 'utf8'));
+  assert.equal(current.workflowRepo, newRepo);
+  assert.equal(current.mode, 'dry-run');
+  for (const name of protectedPaths) assert.deepEqual(fs.readFileSync(file(name)), original.get(name));
+  assert.deepEqual(JSON.parse(fs.readFileSync(file(router))).repos, [oldRepo, newRepo]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file(steward))).botScopes, ['PraiseZhu/*', oldRepo, newRepo]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file(manifest.prioRepoClassFile))).mivo, [oldRepo, newRepo]);
+  const dir = file(root + '/cutover-backup');
+  const [journal] = fs.readdirSync(dir);
+  runRollback({ ...readJournal(path.join(dir, journal), home), undo: (op, directory, kind) => {
+    assert.equal(kind, 'mini'); undoMini(op, directory, options);
+  } });
+  for (const [name, bytes] of original) assert.deepEqual(fs.readFileSync(file(name)), bytes, name);
+});

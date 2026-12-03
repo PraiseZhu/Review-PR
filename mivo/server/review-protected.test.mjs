@@ -34,10 +34,10 @@ process.stdout.write(JSON.stringify({ id: 5 }));
 function setup({ mode, phase = 'prepared', protectedApproval = null, early = null }) {
   const work = mkdtempSync(join(tmpdir(), 'mivo-review-protected-'));
   for (const dir of ['input', 'out', 'repo']) mkdirSync(join(work, dir), { recursive: true });
-  const input = { targetRepo: 'o/r', workflowRepo: 'o/r', pr: 971, head: SHA, base: SHA, tier: 'standard', prevRunId: '',
+  const input = { targetRepo: 'xindong/mivo-canvas-plugin', workflowRepo: 'xindong/mivo-canvas-plugin', pr: 971, head: SHA, base: SHA, tier: 'standard', prevRunId: '',
     roundId: 'round-12345678', attempt: 1, mode, action: 'protected-approve', skillSha: SHA, runId: '42', runUrl: '' };
   writeFileSync(join(work, 'state.json'), JSON.stringify({ version: 1, input, phase, warnings: [], errors: [],
-    context: { url: 'https://github.com/o/r/pull/971', evidence: { head: SHA, base: SHA, baseRefName: 'main', diffHash: 'd1' }, baseRefName: 'main', protectedFiles: true },
+    context: { url: 'https://github.com/xindong/mivo-canvas-plugin/pull/971', evidence: { head: SHA, base: SHA, baseRefName: 'main', diffHash: 'd1' }, baseRefName: 'main', protectedFiles: true },
     ...(protectedApproval ? { protectedApproval } : {}), ...(early ? { early } : {}) }));
   return work;
 }
@@ -49,7 +49,7 @@ function publish(work, gh) {
   return JSON.parse(readFileSync(join(work, 'out', 'result.json'), 'utf8'));
 }
 
-const planFor = (result) => ({ runId: result.runId, mode: 'review-only', repo: 'o/r', groups: [{ prs: [{ pr: 971, head: SHA }] }], skipped: [],
+const planFor = (result) => ({ runId: result.runId, mode: 'review-only', repo: 'xindong/mivo-canvas-plugin', groups: [{ prs: [{ pr: 971, head: SHA }] }], skipped: [],
   manifest: { snapshot: [{ number: 971, head: SHA, isDraft: false }], candidates: [{ number: 971 }], skipped: [] } });
 
 test('live:review-pr 写 success,标题写明谁、用什么方式放行;不写任何 issue;汇总能收下', () => {
@@ -67,7 +67,7 @@ test('live:review-pr 写 success,标题写明谁、用什么方式放行;不写�
       assert.equal(result.reason, `受保护路径:由 ${by} 人工审核放行(${text})`);
       assert.equal(result.authorNotice.fingerprint, `manual:${via}:${by}:fp`);
       const calls = gh.calls();
-      const check = calls.find((c) => c.args.includes('repos/o/r/check-runs'));
+      const check = calls.find((c) => c.args.includes('repos/xindong/mivo-canvas-plugin/check-runs'));
       assert.ok(check?.args.includes('POST'), '新建 check run');
       const body = JSON.parse(check.input);
       assert.equal(body.name, 'review-pr');
@@ -137,7 +137,7 @@ test('live:作者为维护者自动放行——review-pr 写 success,标题写�
     assert.equal(result.reason, '受保护路径:作者为维护者,自动放行');
     assert.equal(result.authorNotice.fingerprint, 'manual:author-maintainer:praisezhu');
     const calls = gh.calls();
-    const check = calls.find((c) => c.args.includes('repos/o/r/check-runs'));
+    const check = calls.find((c) => c.args.includes('repos/xindong/mivo-canvas-plugin/check-runs'));
     assert.ok(check?.args.includes('POST'), '新建 check run');
     const body = JSON.parse(check.input);
     assert.equal(body.name, 'review-pr');

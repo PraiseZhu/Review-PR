@@ -23,14 +23,15 @@ export function extractSection(markdown, startMarker, endMarker) {
   return rest.slice(0, end).trim();
 }
 
-export function loadReviewSpec(skillRoot) {
+export function loadReviewSpec(skillRoot, profile) {
   const skill = readFileSync(join(skillRoot, 'review-pr', 'SKILL.md'), 'utf8');
   const worker = readFileSync(join(skillRoot, 'review-pr-auto', 'references', 'pr-worker.md'), 'utf8');
-  const ruleMap = readFileSync(join(skillRoot, 'review-pr', 'references', 'rule-map.md'), 'utf8');
+  const ruleMap = readFileSync(profile?.ruleMapFile ?? join(skillRoot, 'review-pr', 'references', 'rule-map.md'), 'utf8');
   return {
     tiered: extractSection(skill, '## 5. 分档审查', '\n## 6.'),
     worker: extractSection(worker, '内容判据、轻/标准/重深度', '完成后 `reviewed=true`'),
     ruleMap: ruleMap.trim(),
+    ...(profile ? { paths: profile.paths } : {}),
   };
 }
 
@@ -171,10 +172,11 @@ export function buildReviewPrompt({ spec, repo, ctx, scope, workdir, inputs, tie
     scopeText,
     ...(previous ? ['', previous] : []),
     '',
-    ...toFocusLines({ ciStatus: ctx.gate?.ci?.status ?? null, ciCovered: focus?.ciCovered ?? [],
+    ...toFocusLines({ ciStatus: ctx.gate?.ci?.status ?? null, ciCovered: focus?.ciCovered ?? [], ciWorkflow: spec.paths?.ciWorkflow,
       goalLine: toTaskIssueFocusLine(taskIssue, { productRules: Boolean(toProductRulesFocusLine(productRules)) }) ?? toProductRulesFocusLine(productRules) }),
     // 产品规则一节:开关 off 时为空,任务书与不接产品规则时逐字一致(开关本身不改变 specDigest)。
-    ...((lines) => (lines.length ? ['', ...lines] : []))(toProductRulesPromptLines({ productRules, workdir })),
+    ...((lines) => (lines.length ? ['', ...lines] : []))(toProductRulesPromptLines({ productRules, workdir,
+      handoffDir: spec.paths?.handoffDir, directory: spec.paths?.productRulesDir })),
     // 任务 issue 一节(#242):开关 off 或没有材料时为空,任务书与不接任务 issue 时逐字一致。
     ...((lines) => (lines.length ? ['', ...lines] : []))(toTaskIssuePromptLines({ material: taskIssue, file: inputs.taskIssueFile ?? null })),
     '',
@@ -205,7 +207,7 @@ export function buildReviewPrompt({ spec, repo, ctx, scope, workdir, inputs, tie
     ...(rulings.length ? ['', rulingSection(rulings)] : []),
     ...(rebuttals.length ? ['', rebuttalSection(rebuttals)] : []),
     // 作者交接一节:开关 off 时为空,任务书与改动前逐字一致(specDigest 不变)。
-    ...((lines) => (lines.length ? ['', ...lines] : []))(toHandoffPromptLines({ handoff, prNumber: ctx.pr, workdir, scope })),
+    ...((lines) => (lines.length ? ['', ...lines] : []))(toHandoffPromptLines({ handoff, prNumber: ctx.pr, workdir, scope, paths: spec.paths })),
     '',
     '## 交卷格式',
     '',
@@ -355,7 +357,7 @@ export function buildSpecManifest({ spec, repo, tier, files = [], readFile, conf
     .flatMap((row) => row.files))].sort();
   const read = (path) => { const text = readFile(path); return typeof text === 'string' ? text : null; };
   // 规则文件 base 版本一节:全量模板按「有 rules-base」写,增量模板按「head 读取」写,两种写法都进 digest。
-  const handoff = handoffMode === 'off' ? null : { featureMode: handoffMode, facts: null, review: TEMPLATE_REVIEW };
+  const handoff = handoffMode === 'off' ? null : { featureMode: handoffMode, facts: null, review: TEMPLATE_REVIEW, paths: spec.paths };
   const withPlan = (scope, plan) => (handoffMode === 'off' ? scope : { ...scope, handoffFiles: TEMPLATE_REVIEW.files, handoffPlan: plan });
   // 模板 ctx 带 CI 全绿:「CI 已覆盖」清单随 focus.ciCovered 进 digest;CI 非全绿时这一段整段不出,不另做模板。
   // 产品规则:off 时不进模板(template 与不接产品规则时一致);开着时四个模板都带合成规则,另加一份「head 无可用规则」的全量模板。

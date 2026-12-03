@@ -4,13 +4,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { loadRepoProfile } from '../lib/repo-profile.mjs';
 
 const source = readFileSync(new URL('./review.mjs', import.meta.url), 'utf8');
 const declaration = /^function scriptEnv\([^)]*\) \{[\s\S]*?^\}/m.exec(source)?.[0];
 
 function scriptEnv(processEnv, extra) {
   assert.ok(declaration, 'review.mjs 里找不到 scriptEnv');
-  const sandbox = { process: { env: processEnv }, REPO_DIR: '/r', WORK: '/w', ROUTE_LOG: '/l', join: (...parts) => parts.join('/') };
+  const sandbox = { process: { env: processEnv }, profile: loadRepoProfile('xindong/cindy-mivo-plugin'),
+    REPO_DIR: '/r', WORK: '/w', ROUTE_LOG: '/l', join: (...parts) => parts.join('/') };
   vm.runInNewContext(`${declaration}\nglobalThis.result = scriptEnv(${JSON.stringify(extra ?? {})});`, sandbox);
   return sandbox.result;
 }

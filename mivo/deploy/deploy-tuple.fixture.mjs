@@ -44,7 +44,7 @@ else if (a === 'api repos/' + s.repo + '/actions/workflows/review-pr.yml') {
   if (s.workflowApi === null) { process.stderr.write('gh: Not Found (HTTP 404)'); process.exit(1); }
   out(JSON.stringify(s.workflowApi));
 }
-else if (a === 'api repos/' + s.repo + '/contents/agent-use/docs/pr-rules.json?ref=main') {
+else if (a === 'api repos/' + s.repo + '/contents/' + s.rulesPath + '?ref=main') {
   if (s.rules === null) { process.stderr.write('gh: Not Found (HTTP 404)'); process.exit(1); }
   out(JSON.stringify(s.rules));
 }
@@ -79,7 +79,7 @@ const WORKFLOW_API = { id: 381252611, path: WF_PATH, state: 'active' };
 // miniConfig 给字符串就原样写进配置文件,给 null 就不建配置文件。
 export const MIVO_REPO = 'xindong/mivo-canvas-plugin';
 export function setupFixture(t, { variable, variableSeq, workflows = [WORKFLOW_NEW], mode = ['live'], workflowApi = WORKFLOW_API, rules = PR_RULES, prHeadWorkflow,
-  repo = MIVO_REPO, miniConfig } = {}) {
+  repo = MIVO_REPO, miniConfig, rulesPath = 'agent-use/docs/pr-rules.json' } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mivo-deploy-tuple-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const home = path.join(root, 'home');
@@ -106,7 +106,7 @@ export function setupFixture(t, { variable, variableSeq, workflows = [WORKFLOW_N
   }
   const statePath = path.join(root, 'gh-state.json');
   fs.writeFileSync(statePath, JSON.stringify({ repo, variable: variable ?? oldSkill, variableSeq: variableSeq?.({ oldSkill, newSkill }), variableReads: 0, newSkill, workflows, contentReads: 0, sets: [],
-    modeSeq: Array.isArray(mode) ? mode : [mode], modeReads: 0, workflowApi, rules,
+    modeSeq: Array.isArray(mode) ? mode : [mode], modeReads: 0, workflowApi, rules, rulesPath,
     pr: { state: 'OPEN', headRefOid: PR_HEAD, statusCheckRollup: [] }, prHead: PR_HEAD, prHeadWorkflow }));
   const sshLog = path.join(root, 'ssh.log');
   const recordDir = path.join(root, 'records');

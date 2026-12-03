@@ -228,6 +228,7 @@ try {
       codeownersPath: authority.codeowners.path,
       digest: authority.digest,
       fetchedAt: authority.fetchedAt,
+      ...(authority.permissionReadError ? { permissionReadError: authority.permissionReadError } : {}),
     };
   }
 

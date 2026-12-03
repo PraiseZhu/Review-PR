@@ -4,6 +4,7 @@
 // 要名单得改共享脚本 review-pr/scripts/context.mjs。清单来源是 Mivo .github/workflows/ci.yml 在每个 head 上跑的 job。
 // 开关文件只在这里读;prompt.mjs 只拿读好的清单(prompt.mjs 不直接读开关文件,见 verify.test.mjs 的守卫)。
 import { readFileSync } from 'node:fs';
+import { LEGACY_PROFILE } from './repo-profile.mjs';
 
 /** 读 focus.ciCovered;没有 focus 块时是空清单(不告警),不合法时是空清单并给 warning。 */
 export function loadFocusConfig(file, read = readFileSync) {
@@ -24,7 +25,7 @@ export function loadFocusConfig(file, read = readFileSync) {
 }
 
 /** 任务书的「审查重点与不重做」一节:CI 总状态为 pass 且有清单时才列「CI 已覆盖」。goalLine 替换 ① 的默认说法(产品规则开着时用)。 */
-export function toFocusLines({ ciStatus = null, ciCovered = [], goalLine = null } = {}) {
+export function toFocusLines({ ciStatus = null, ciCovered = [], goalLine = null, ciWorkflow = LEGACY_PROFILE.paths.ciWorkflow } = {}) {
   const lines = [
     '## 审查重点与不重做',
     '',
@@ -40,7 +41,7 @@ export function toFocusLines({ ciStatus = null, ciCovered = [], goalLine = null 
   if (ciStatus !== 'pass' || !ciCovered.length) return lines;
   return [...lines,
     '',
-    'CI 已覆盖、不要重跑:当前 head 的 CI 全绿,下面这些全量命令已在 Mivo CI(`.github/workflows/ci.yml`)跑过:',
+    `CI 已覆盖、不要重跑:当前 head 的 CI 全绿,下面这些全量命令已在 Mivo CI(\`${ciWorkflow}\`)跑过:`,
     ...ciCovered.map((command) => `- \`${command}\``),
     '不要在工作目录里重跑它们;Verification 写「CI 已覆盖:<命令>」,这不算「未执行」。只跑与 ② 的 R、你准备报的问题直接相关的定向测试(例如 `npm run test:unit -- <路径>`)。',
   ];

@@ -1,0 +1,57 @@
+{
+  "verify": {
+    "mode": "enforce",
+    "model": "openai/gpt-6.1-sol",
+    "effort": "medium",
+    "tiers": [
+      "standard",
+      "heavy"
+    ],
+    "maxFindings": 3,
+    "perCallTimeoutMin": 15,
+    "budgetMin": 20
+  },
+  "handoff": {
+    "mode": "enforce"
+  },
+  "specChange": {
+    "forceFull": false
+  },
+  "closing": {
+    "mode": "chain",
+    "maxIncrementalRounds": 2,
+    "maxChangedLines": 400
+  },
+  "productRules": {
+    "mode": "observe"
+  },
+  "lateFindings": {
+    "mode": "enforce"
+  },
+  "taskIssue": {
+    "mode": "enforce",
+    "automation": [
+      "praiseautomation",
+      "github-actions"
+    ],
+    "alwaysInScope": [
+      "modules/canvas/docs/pr/<pr>/"
+    ],
+    "stageHeadPrefixes": [
+      "integration/",
+      "sync/main-into-"
+    ],
+    "autoIssue": {
+      "mode": "enforce",
+      "author": "praisebuild[bot]",
+      "exemptHeadPrefixes": [
+        "chore/changelog-"
+      ]
+    }
+  },
+  "focus": {
+    "ciCovered": [
+      "node scripts/ci/check-import-boundaries.test.mjs"
+    ]
+  }
+}
