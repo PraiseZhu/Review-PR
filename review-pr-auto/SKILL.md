@@ -197,7 +197,8 @@ state/mergedAt 与本轮提交证据，不能把未确认的合并当成功，�
 同一 merge-base episode 只提醒一次，作者一直不 rebase 时不得逐轮重复评论。所有
 `protected` 终态也必须按 [pr-worker](references/pr-worker.md) 调用
 `notify-author-resolve.mjs --protected-path` 或记录 `suppressed`，不能只写汇总；评论要说明
-自动流程不会审查/合并，并请作者在 PR 中 `@MagicLizi` 通知 Lizi 人工处理。提醒失败必须记录
+自动流程不会审查/合并、审查机会开确认 issue 转人工审核，以及维护者的三种放行方式（确认 issue
+或 Slack 讨论里回复「同意放行」、在 PR 上 Approve）；不要让作者 @ 任何人。提醒失败必须记录
 `failed` 并让下一轮重试。
 
 ## 4. 全部完成：汇总、发送、退出
