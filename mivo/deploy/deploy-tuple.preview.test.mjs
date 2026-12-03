@@ -37,8 +37,7 @@ test('不带 --pr 时 main 上的 review-pr.yml 必须已是新值:对不上就�
 });
 
 test('换仓:目标仓取自 Mini 实例配置的 workflowRepo,所有 gh 调用都打到新仓', (t) => {
-  // gh 替身只回答 acme/mivo-next:脚本只要还有一处用旧仓名,就会落进「没准备这个调用」而失败
-  const f = setupFixture(t, { repo: 'acme/mivo-next' });
+  const f = setupFixture(t, { repo: 'xindong/cindy-mivo-plugin', rulesPath: '.github/mivo-review/pr-rules.json' });
   const r = f.deploy({ extra: ['--preview'] });
   assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
   assert.match(r.stdout, /只读预检通过/);

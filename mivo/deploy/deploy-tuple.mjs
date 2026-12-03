@@ -37,9 +37,10 @@ import {
   WF_PATH, HOSTS, DEPLOY_LOCK_REL, toCliArgs, toHostCommand, toStopReady, isOwnHold,
   toFinalizeFailure, toLockAcquire, toDeployLockText, toLockExpiresAt, toLinkLockScript, toLockKeep,
   toLockBlockedText, toReleaseLockScript, RELEASE_LOCK_RETRIES, toReleaseLockResult, shouldTakeDeployLock, shouldResumePrereview, toNewCommitCheck,
-  toMergedPrNumbers, toBehindMainNote, toLatestChecks, RULES_PATH, toDispatchProblems,
+  toMergedPrNumbers, toBehindMainNote, toLatestChecks, toDispatchProblems,
 } from './tuple-lib.mjs';
 import { MINI_CONFIG_REL, toWorkflowRepo } from '../lib/common.mjs';
+import { loadRepoProfile } from '../lib/repo-profile.mjs';
 
 const SKILL_REPO = 'PraiseZhu/Review-PR';
 const LABEL = 'com.mivo.prereview.mivo';
@@ -143,6 +144,7 @@ const mainWorkflowSha = (ref = 'main') => readWorkflow(ref).sha;
 // 派发前提(PraiseZhu/Review-PR#163):MIVO_REVIEW_MODE=live、review-pr.yml 已登记且 active、只有 workflow_dispatch 触发、
 // main 上的 pr-rules.json 可读。workflowText 是要检查的那份 workflow 内容;不满足就抛错,说明是哪几项。
 function assertDispatchReady(workflowText) {
+  const { paths } = loadRepoProfile(repo());
   const gh = (args) => run('gh', args);
   const json = (args) => {
     const r = gh(args);
@@ -151,8 +153,9 @@ function assertDispatchReady(workflowText) {
   const mode = gh(['variable', 'get', 'MIVO_REVIEW_MODE', '-R', repo()]);
   const problems = toDispatchProblems({
     workflowText,
-    registration: json(['api', `repos/${repo()}/actions/workflows/review-pr.yml`]),
-    rules: json(['api', `repos/${repo()}/contents/${RULES_PATH}?ref=main`]),
+    registration: json(['api', `repos/${repo()}/actions/workflows/${paths.reviewWorkflow.split('/').at(-1)}`]),
+    rules: json(['api', `repos/${repo()}/contents/${paths.repoRules}?ref=main`]),
+    rulesPath: paths.repoRules,
     mode: mode.ok ? mode.stdout : null,
   });
   if (problems.length) throw new Error(`派发前提不满足:${problems.join(';')}`);

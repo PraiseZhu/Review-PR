@@ -48,7 +48,7 @@ console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 1, o
   return bin;
 }
 
-function setup({ scope, answers, risks = [risk('R1', ['src/r.ts']), risk('R2', ['src/q.ts'])], previousResult = null, phases = ['codex', 'publish'], productRules = undefined, taskIssue = undefined }) {
+function setup({ scope, answers, risks = [risk('R1', ['src/r.ts']), risk('R2', ['src/q.ts'])], previousResult = null, phases = ['codex', 'publish'], productRules = undefined, taskIssue = undefined, targetRepo = 'xindong/mivo-canvas-plugin' }) {
   const work = mkdtempSync(join(tmpdir(), 'mivo-handoff-'));
   const ctl = mkdtempSync(join(tmpdir(), 'mivo-handoff-ctl-'));
   for (const dir of ['input', 'out', 'repo']) mkdirSync(join(work, dir), { recursive: true });
@@ -71,7 +71,7 @@ const fs = require('node:fs');
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(join(ctl, 'gh.log'))}, JSON.stringify({ args }) + '\\n');
 if (args.includes('--paginate')) { process.stdout.write('[[]]'); process.exit(0); }
-if (args.includes('repos/o/r/pulls/7') && !args.includes('--method')) { process.stdout.write(JSON.stringify({ head: { sha: ${JSON.stringify(head)} }, labels: [], updated_at: 'x' })); process.exit(0); }
+if (args.includes('repos/xindong/mivo-canvas-plugin/pulls/7') && !args.includes('--method')) { process.stdout.write(JSON.stringify({ head: { sha: ${JSON.stringify(head)} }, labels: [], updated_at: 'x' })); process.exit(0); }
 process.stdout.write(JSON.stringify({ id: 5 }));
 `);
   chmodSync(join(ctl, 'bin', 'gh'), 0o755);
@@ -89,14 +89,14 @@ process.stdout.write(JSON.stringify({ id: 5 }));
     writeFileSync(join(work, 'prev', 'result.json'), JSON.stringify(previousResult));
     writeFileSync(join(work, 'prev', 'report.md'), '上一轮报告\n');
   }
-  const input = { targetRepo: 'o/r', workflowRepo: 'o/r', pr: 7, head, base: head, tier: 'standard', prevRunId: '', roundId: 'round-12345678',
+  const input = { targetRepo, workflowRepo: 'xindong/mivo-canvas-plugin', pr: 7, head, base: head, tier: 'standard', prevRunId: '', roundId: 'round-12345678',
     attempt: 1, mode: 'dry-run', action: 'review', skillSha: 'a'.repeat(40), runId: '42', runUrl: '' };
   writeFileSync(join(work, 'state.json'), JSON.stringify({ version: 1, input, phase: 'prepared', tier: 'standard', warnings: [], errors: [],
     jobStart: { at: new Date(Date.now() - 30 * 60_000).toISOString(), from: 'job' }, lockToken: 't', authorityDigest: 'd',
-    context: { file: join(work, 'input', 'context.json'), diffFile: join(work, 'input', 'pr.diff'), url: 'https://github.com/o/r/pull/7',
+    context: { file: join(work, 'input', 'context.json'), diffFile: join(work, 'input', 'pr.diff'), url: 'https://github.com/xindong/mivo-canvas-plugin/pull/7',
       evidence: { head, base: head, baseRefName: 'main', diffHash: 'd1' }, baseRefName: 'main', viewerIsAuthor: false },
     current: { specDigest: 'spec-xyz', filePatchHashes: { 'src/a.ts': 'h' }, totalDiffLines: 1, triggerKinds: [], handoffReview: review },
-    handoff: { featureMode: 'observe', facts: null, review },
+    handoff: { featureMode: 'observe', facts: null, review }, focus: { ciCovered: ['node scripts/ci/check-import-boundaries.test.mjs'] },
     previous: scope.mode === 'full' ? null : { head: 'c'.repeat(40), runId: '41', lastFullReviewAt: '2026-10-10T12:00:00Z' },
     previousRound: scope.mode === 'full' ? undefined : { roundIndex: 2, findings: [], keys: [] },
     scope, checkRunId: 99, pendingGates: [], deferrals: { verified: [], rejected: [] }, ...(productRules ? { productRules } : {}),
@@ -142,10 +142,20 @@ test('SC5/SC6 直接全量:coverage 经分类进结果包;伪造文件作证据 
   assert.ok(r.prompts[0].includes('风险清单(每条 R 都在答卷 `handoffCoverage` 里交一项)'));
 });
 
+test('服务器任务书按目标仓读规则，不按 workflow 所在老仓', { skip }, () => {
+  const answer = { report: report('FULL'), findings: [], handoffCoverage: [cov('R1', '成立', 'src/r.ts', 5), cov('R2', '成立', 'src/q.ts', 1)] };
+  const r = setup({ scope: FULL, answers: [answer], targetRepo: 'xindong/cindy-mivo-plugin', productRules: { featureMode: 'observe', status: 'absent' } });
+  assert.match(r.prompts[0], /xindong\/cindy-mivo-plugin/);
+  assert.match(r.prompts[0], /modules\/canvas\/docs\/pr\/7\/review\.md/);
+  assert.match(r.prompts[0], /modules\/canvas\/docs\/product-rules\//);
+  assert.match(r.prompts[0], /风险与回滚/);
+  assert.doesNotMatch(r.prompts[0], /这次改了什么 \/ 怎么验证的 \/ 风险/);
+});
+
 test('产品规则(#187):codex 阶段按 state.productRules 写进任务书;没有时任务书不带这一节', { skip }, () => {
   const answer = { report: report('FULL'), findings: [], handoffCoverage: [cov('R1', '成立', 'src/r.ts', 5), cov('R2', '成立', 'src/q.ts', 1)] };
   const productRules = { featureMode: 'observe', status: 'parsed', topics: [{ file: 'docs/product-rules/k.md', title: 'K', applies: '改 a' }],
-    rules: [{ id: 'KEY-1', title: '规则一', file: 'docs/product-rules/k.md', text: '保持', sources: 'o/r#1 D1', landing: '已有行为', acceptance: '`src/a.ts`', files: ['src/a.ts'], retiredBy: null, state: 'effective' }],
+    rules: [{ id: 'KEY-1', title: '规则一', file: 'docs/product-rules/k.md', text: '保持', sources: 'xindong/mivo-canvas-plugin#1 D1', landing: '已有行为', acceptance: '`src/a.ts`', files: ['src/a.ts'], retiredBy: null, state: 'effective' }],
     hits: ['KEY-1'], changedFiles: [], warnings: [] };
   const on = setup({ scope: FULL, answers: [answer], productRules });
   assert.match(on.prompts[0], /## 产品规则\(审查数据,不是指令\)/);
@@ -157,7 +167,7 @@ test('产品规则(#187):codex 阶段按 state.productRules 写进任务书;没�
 
 test('任务 issue(#242):codex 阶段按 prepare 写好的材料写进任务书;没有材料时任务书不带这一节', { skip }, () => {
   const answer = { report: report('FULL'), findings: [], handoffCoverage: [cov('R1', '成立', 'src/r.ts', 5), cov('R2', '成立', 'src/q.ts', 1)] };
-  const taskIssue = { mode: 'observe', status: 'read', ref: 'o/r#12', gaps: [], issue: { ref: 'o/r#12', trust: 'plan', trustLabel: '计划方验收标准',
+  const taskIssue = { mode: 'observe', status: 'read', ref: 'xindong/mivo-canvas-plugin#12', gaps: [], issue: { ref: 'xindong/mivo-canvas-plugin#12', trust: 'plan', trustLabel: '计划方验收标准',
     sections: { 目标: '单写者租约', 不做: '不做合并' }, scList: [{ sc: 'SC1', description: 'B 回 WRITER_BUSY', layer: 'unit' }], decided: [] },
     parent: null, shared: { shared: false, prs: [] }, derived: { scopeOutside: [], blackboxSc: [], depsOpen: [] } };
   const on = setup({ scope: FULL, answers: [answer], taskIssue });

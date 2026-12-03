@@ -1,0 +1,46 @@
+{
+  "rulesFile": "review-pr/config/repos/xindong__cindy-mivo-plugin/pr-rules.json",
+  "ruleMapFile": "review-pr/config/repos/xindong__cindy-mivo-plugin/rule-map.md",
+  "featuresFile": "mivo/config/repos/xindong__cindy-mivo-plugin/review-features.json",
+  "mergeReadyLabel": "mivo-review:merge-ready",
+  "paths": {
+    "repoRules": ".github/mivo-review/pr-rules.json",
+    "reviewWorkflow": ".github/workflows/review-pr.yml",
+    "handoffWorkflow": ".github/workflows/pr-handoff.yml",
+    "modelWorkflow": ".github/workflows/review-model-check.yml",
+    "watchdogWorkflow": ".github/workflows/review-watchdog.yml",
+    "ciWorkflow": ".github/workflows/checks.yml",
+    "handoffDir": "modules/canvas/docs/pr/",
+    "handoffReadme": "modules/canvas/docs/pr/README.md",
+    "handoffCheck": ".github/mivo-review/handoff-check.mjs",
+    "handoffGate": ".github/mivo-review/pr-handoff-gate.cjs",
+    "watchdogCheck": ".github/mivo-review/review-watchdog.mjs",
+    "productRulesDir": "modules/canvas/docs/product-rules/"
+  },
+  "optionalPaths": [
+    "^secrets/",
+    "\\.github/actions/",
+    "CODEOWNERS",
+    ".claude/",
+    ".github/actions/",
+    "**/npm-shrinkwrap.json",
+    "**/pnpm-lock.yaml",
+    ".github/mivo-review/"
+  ],
+  "externalLabels": [
+    "status:awaiting-author",
+    "status:ci-running",
+    "status:ci-failed",
+    "status:conflict",
+    "status:threads-open",
+    "status:needs-human",
+    "review:merge-ready"
+  ],
+  "handoffScopes": {
+    "canvas": "enforce",
+    "joint": "enforce",
+    "mivo": "observe",
+    "docs": "observe",
+    "default": "enforce"
+  }
+}

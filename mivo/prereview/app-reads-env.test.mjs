@@ -1,6 +1,7 @@
 // round.mjs 的 setupEnv / loadConfig:Mini 经 GitHub App 分流时去掉 viewer 与 fork 名读取。
 // 做法同 protected-check.test.mjs:从 round.mjs 抽出具名函数放进 vm,依赖用替身。
 import test from 'node:test';
+import { loadRepoProfile } from '../lib/repo-profile.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
@@ -24,6 +25,13 @@ function loadConfig(config) {
   vm.runInNewContext(`${extract('loadConfig')}\nglobalThis.load = loadConfig;`, sandbox);
   return sandbox.load();
 }
+
+test('Mini 的子脚本收到新仓档案和规则文件，而不是继承旧仓设置', () => {
+  const profile = loadRepoProfile('xindong/cindy-mivo-plugin');
+  const env = setupEnv({ ...base, targetRepo: profile.repo, profile }, { REVIEW_PR_TARGET_REPO: 'xindong/mivo-canvas-plugin', REVIEW_PR_RULES_FILE: '/old' });
+  assert.equal(env.REVIEW_PR_TARGET_REPO, 'xindong/cindy-mivo-plugin');
+  assert.match(env.REVIEW_PR_RULES_FILE, /xindong__cindy-mivo-plugin\/pr-rules\.json$/);
+});
 
 test('配了 viewerLogin:脚本环境带 REVIEW_PR_VIEWER_LOGIN,快照不读 fork 名', () => {
   const env = setupEnv({ ...base, viewerLogin: 'ExampleUser' });

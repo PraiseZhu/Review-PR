@@ -6,7 +6,7 @@
 // 作者自批路径补跑 pre-merge-check.mjs(替身,调用记录在 premerge-calls.jsonl)。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, copyFileSync, rmSync, chmodSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, copyFileSync, cpSync, rmSync, chmodSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, delimiter, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -50,6 +50,9 @@ function makeRoot() {
   copyFileSync(join(SERVER_DIR, '..', '..', 'review-pr', 'scripts', 'reviewer-identity.mjs'), join(root, 'review-pr', 'scripts', 'reviewer-identity.mjs'));
   mkdirSync(join(root, 'review-pr', 'config'), { recursive: true });
   copyFileSync(join(SERVER_DIR, '..', '..', 'review-pr', 'config', 'pr-rules.json'), join(root, 'review-pr', 'config', 'pr-rules.json'));
+  const reviewRoot = join(SERVER_DIR, '..', '..', 'review-pr');
+  cpSync(join(reviewRoot, 'config', 'repos'), join(root, 'review-pr', 'config', 'repos'), { recursive: true });
+  for (const file of ['lib.mjs', 'runtime-io.mjs', 'repo-profile.mjs']) copyFileSync(join(reviewRoot, 'scripts', file), join(root, 'review-pr', 'scripts', file));
   // review.mjs 读分流日志汇总用的 gh-read-route.mjs(及它搬运的分类器)。
   mkdirSync(join(root, 'review-pr', 'scripts', 'vendor'), { recursive: true });
   copyFileSync(join(SERVER_DIR, '..', '..', 'review-pr', 'scripts', 'gh-read-route.mjs'), join(root, 'review-pr', 'scripts', 'gh-read-route.mjs'));
@@ -80,10 +83,10 @@ const args = process.argv.slice(2);
 let input = '';
 try { input = fs.readFileSync(0, 'utf8'); } catch {}
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, input }) + '\\n');
-if (${JSON.stringify(failSnapshot)} && args[1] === 'repos/o/r/pulls/7' && fs.readFileSync(${JSON.stringify(log)}, 'utf8').trim().split('\\n').filter((line) => JSON.parse(line).args[1] === 'repos/o/r/pulls/7').length === 1) { process.stderr.write('snapshot read failed'); process.exit(1); }
+if (${JSON.stringify(failSnapshot)} && args[1] === 'repos/xindong/mivo-canvas-plugin/pulls/7' && fs.readFileSync(${JSON.stringify(log)}, 'utf8').trim().split('\\n').filter((line) => JSON.parse(line).args[1] === 'repos/xindong/mivo-canvas-plugin/pulls/7').length === 1) { process.stderr.write('snapshot read failed'); process.exit(1); }
 if (args.includes('--paginate')) { process.stdout.write('[[]]'); process.exit(0); }
 if (args.includes('DELETE')) { process.stderr.write('HTTP 404 Label does not exist'); process.exit(1); }
-if (args.length === 2 && args[0] === 'api' && args[1] === 'repos/o/r/pulls/7') { process.stdout.write(JSON.stringify({ head: { sha: ${JSON.stringify(SHA)} }, labels: [], updated_at: new Date(Date.now() - 1000).toISOString() })); process.exit(0); }
+if (args.length === 2 && args[0] === 'api' && args[1] === 'repos/xindong/mivo-canvas-plugin/pulls/7') { process.stdout.write(JSON.stringify({ head: { sha: ${JSON.stringify(SHA)} }, labels: [], updated_at: new Date(Date.now() - 1000).toISOString() })); process.exit(0); }
 process.stdout.write(JSON.stringify({ id: 5, updated_at: new Date().toISOString() }));
 `);
   chmodSync(join(bin, 'gh'), 0o755);
@@ -97,11 +100,11 @@ function setup({ failures, verified = false, exempt = false, preMerge = PASS_GAT
   for (const dir of ['input', 'out', 'repo']) mkdirSync(join(work, dir), { recursive: true });
   writeFileSync(join(work, 'input', 'context.json'), JSON.stringify({ pr: 7, meta: {} }));
   writeFileSync(join(work, 'input', 'pr.diff'), DIFF);
-  const input = { targetRepo: 'o/r', workflowRepo: 'o/r', pr: 7, head: SHA, base: SHA, tier: 'standard', prevRunId: '',
+  const input = { targetRepo: 'xindong/mivo-canvas-plugin', workflowRepo: 'xindong/mivo-canvas-plugin', pr: 7, head: SHA, base: SHA, tier: 'standard', prevRunId: '',
     roundId: 'round-12345678', attempt: 1, mode: 'live', action: 'review', skillSha: SHA, runId: '42', runUrl: '' };
   writeFileSync(join(work, 'state.json'), JSON.stringify({ version: 1, input, phase: 'prepared', tier: 'standard', warnings: [], errors: [],
     lockToken: 'lock-token', authorityDigest: 'digest',
-    context: { file: join(work, 'input', 'context.json'), diffFile: join(work, 'input', 'pr.diff'), url: 'https://github.com/o/r/pull/7',
+    context: { file: join(work, 'input', 'context.json'), diffFile: join(work, 'input', 'pr.diff'), url: 'https://github.com/xindong/mivo-canvas-plugin/pull/7',
       evidence: { head: SHA, base: SHA, baseRefName: 'main', diffHash: 'd1' }, baseRefName: 'main', viewerIsAuthor: !verified },
     current: { specDigest: 'spec-xyz', filePatchHashes: { 'src/a.ts': 'h' }, totalDiffLines: 1, triggerKinds: [] },
     scope: { mode: 'full', reason: '没有上一轮审查记录', files: ['src/a.ts'], previousFindings: [] }, checkRunId: 99, pendingGates: [],
@@ -138,8 +141,8 @@ function publish({ root, work }, gh) {
   return JSON.parse(readFileSync(join(work, 'out', 'result.json'), 'utf8'));
 }
 
-const reportComments = (calls) => calls.filter((c) => c.args.includes('repos/o/r/pulls/7/reviews') && c.args.includes('POST')).map((c) => JSON.parse(c.input));
-const checkBodies = (calls) => calls.filter((c) => c.args.includes('repos/o/r/check-runs/99')).map((c) => JSON.parse(c.input));
+const reportComments = (calls) => calls.filter((c) => c.args.includes('repos/xindong/mivo-canvas-plugin/pulls/7/reviews') && c.args.includes('POST')).map((c) => JSON.parse(c.input));
+const checkBodies = (calls) => calls.filter((c) => c.args.includes('repos/xindong/mivo-canvas-plugin/check-runs/99')).map((c) => JSON.parse(c.input));
 const addedLabel = (calls) => calls.some((c) => c.args.includes('labels[]=review:merge-ready'));
 const removedLabel = (calls) => calls.some((c) => c.args.includes('DELETE') && c.args.some((a) => /issues\/7\/labels\//.test(a)));
 
@@ -163,7 +166,7 @@ test('作者自批是唯一拦截项:评论发报告、挂 review:merge-ready、
     assert.equal(result.outcome, 'approval');
     assert.equal(result.reviewClean, true);
     assert.ok(result.selfWriteReceipts.length >= 1, '服务器发布回执随现有结果文件传回');
-    assert.ok(result.selfWriteReceipts.every((receipt) => receipt.repo === 'o/r' && receipt.pr === 7 && receipt.head === SHA));
+    assert.ok(result.selfWriteReceipts.every((receipt) => receipt.repo === 'xindong/mivo-canvas-plugin' && receipt.pr === 7 && receipt.head === SHA));
     assert.match(result.reason, /作者是审查账号本人/);
     assert.ok(addedLabel(calls), '只差另一位维护者 Approve:挂标签');
     const [comment] = reportComments(calls);

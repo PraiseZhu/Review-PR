@@ -14,11 +14,11 @@ const SHA = 'b'.repeat(40);
 function setup() {
   const work = mkdtempSync(join(tmpdir(), 'mivo-review-route-'));
   for (const dir of ['input', 'out', 'repo']) mkdirSync(join(work, dir), { recursive: true });
-  const input = { targetRepo: 'o/r', workflowRepo: 'o/r', pr: 7, head: SHA, base: SHA, tier: 'standard', prevRunId: '',
+  const input = { targetRepo: 'xindong/mivo-canvas-plugin', workflowRepo: 'xindong/mivo-canvas-plugin', pr: 7, head: SHA, base: SHA, tier: 'standard', prevRunId: '',
     roundId: 'round-12345678', attempt: 1, mode: 'dry-run', action: 'protected-approve', skillSha: SHA, runId: '9', runUrl: '' };
   const protectedApproval = { by: 'maintainer', via: 'github-approve', at: null, fingerprint: 'github-approve:maintainer:' };
   writeFileSync(join(work, 'state.json'), JSON.stringify({ version: 1, input, phase: 'prepared', warnings: [], errors: [],
-    context: { url: 'https://github.com/o/r/pull/7', evidence: { head: SHA, base: SHA, diffHash: 'd1' }, baseRefName: 'main', protectedFiles: true },
+    context: { url: 'https://github.com/xindong/mivo-canvas-plugin/pull/7', evidence: { head: SHA, base: SHA, diffHash: 'd1' }, baseRefName: 'main', protectedFiles: true },
     protectedApproval }));
   return work;
 }
