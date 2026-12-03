@@ -120,8 +120,9 @@ stale-rebase 不能只写内部汇总。确认 `outcome=rebase` 后，先按以�
 - 其他作者：调用
   `notify-author-resolve.mjs <N> --protected-path --lock-token <token> --expected-head <SHA>
   --expected-authority-digest <digest>`；review-only 追加 `--review-only`。脚本会重新核对当前
-  受保护文件并按文件集合去重，评论必须明确自动流程不会审查或合并，并请作者在 PR 中
-  `@MagicLizi` 通知 Lizi 人工处理。`posted=true` 写 `status=posted`；`reason=already-commented`
+  受保护文件并按文件集合去重，评论必须明确自动流程不会审查或合并、审查机会开确认 issue
+  转人工审核，并写明维护者的三种放行方式（确认 issue 或 Slack 讨论里回复「同意放行」、在 PR 上
+  Approve）；不要让作者 @ 任何人。`posted=true` 写 `status=posted`；`reason=already-commented`
   写 `status=deduplicated`；两者都原样保存 `fingerprint` 和任务 `head`。
 - 评论写入或历史核验失败，写
   `authorNotice={kind:'protected-path',status:'failed',head:<SHA>,reason:<实际错误>}` 和

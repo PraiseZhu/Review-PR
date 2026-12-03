@@ -333,7 +333,9 @@ GitHub 把关,但 `--admin` merge 会绕过它,这里补一道防线。不 rebas
 
 命中 `protectedPaths` 时,自动流程直接交人工处理,但不能只留内部记录。调用
 `notify-author-resolve.mjs <N> --protected-path`(绑定当前 head/锁)在 PR 上评论命中的文件、
-说明不会自动审查或合并,并请作者 `@MagicLizi` 通知 Lizi；评论失败要记录并在下轮重试。
+说明不会自动审查或合并、审查机会开确认 issue 转人工审核,以及维护者的三种放行方式(确认 issue
+或 Slack 讨论里回复「同意放行」、在 PR 上 Approve);不要让作者 @ 任何人。评论失败要记录并在下轮重试。
+<!-- [MIVO-PATCH protected-contact] 受保护路径提醒的说明与 notify-author-resolve.mjs 的实发文案一致,不再让作者 @ 上游维护者。 -->
 
 ## 4. thread 清理(triage)
 
