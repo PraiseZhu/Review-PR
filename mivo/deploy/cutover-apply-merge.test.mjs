@@ -417,17 +417,27 @@ test('SC15: stopping old review workflows also removes old repo from praise-merg
     assert.equal(fs.existsSync(path.join(home, 'mivo-prereview')), false);
   }
 
-  // Same shutdown step disables the 3 old review workflows (not pr-handoff) and removes old repo from policy.json.
-  const githubOps = [];
-  const githubUndos = [];
+  // Same shutdown step removes old repo from policy.json FIRST, then disables the 3 old review workflows (not pr-handoff).
+  const execTrace = [];
+  const undoTrace = [];
   const options = { home, installer: null, isolated: true };
   assert.equal(await runMergeCutover({ manifest, segment: 'all', ...options,
     prepare: (step, directory, index) => prepareMiniStep(step, home, directory, index),
-    execute: (kind, op) => kind === 'mini' ? executeMini(op, options) : githubOps.push(op),
+    execute: (kind, op) => {
+      if (kind === 'mini') {
+        execTrace.push('mini:' + op.file);
+        executeMini(op, options);
+      } else {
+        execTrace.push('github:' + op.endpoint.split('/').slice(-2).join('/'));
+      }
+    },
     phases: (append) => runOldRepoShutdown(append, { manifest, shutdown: toReviewShutdown(manifest, fixture()), home }),
   }), 0);
-  assert.deepEqual(githubOps.map(({ endpoint }) => endpoint.split('/').slice(-2).join('/')), [
-    'review-pr.yml/disable', 'review-model-check.yml/disable', 'review-watchdog.yml/disable',
+  assert.deepEqual(execTrace, [
+    'mini:' + policyRel,
+    'github:review-pr.yml/disable',
+    'github:review-model-check.yml/disable',
+    'github:review-watchdog.yml/disable',
   ]);
   const updated = JSON.parse(fs.readFileSync(policyPath, 'utf8'));
   assert.equal(hasMergePolicyRepo(home, oldRepo), false);
@@ -436,18 +446,45 @@ test('SC15: stopping old review workflows also removes old repo from praise-merg
   assert.deepEqual(updated.repos['PraiseZhu/*'], personalEntry);
   assert.equal(toMergePolicyShutdownStep(manifest, home).skip, true);
 
-  // Rollback restores policy.json (including old repo section) byte-for-byte and re-enables old workflows.
+  // Rollback re-enables all 3 old workflows FIRST, then restores policy.json (including old repo section) byte-for-byte.
   const backupDir = path.join(home, 'mivo-prereview/cutover-backup');
   const [journal] = fs.readdirSync(backupDir);
   runRollback({ ...readJournal(path.join(backupDir, journal), home), undo: (op, directory, kind) => {
-    if (kind === 'mini') undoMini(op, directory, options);
-    else githubUndos.push(op);
+    if (kind === 'mini') {
+      undoTrace.push('mini:' + op.file);
+      undoMini(op, directory, options);
+    } else {
+      undoTrace.push('github:' + op.endpoint.split('/').slice(-2).join('/'));
+    }
   } });
   assert.deepEqual(fs.readFileSync(policyPath), originalBytes);
   assert.equal(fs.statSync(policyPath).mode & 0o777, 0o640);
-  assert.deepEqual(githubUndos.map(({ endpoint }) => endpoint.split('/').slice(-2).join('/')), [
-    'review-watchdog.yml/enable', 'review-model-check.yml/enable', 'review-pr.yml/enable',
+  assert.deepEqual(undoTrace, [
+    'github:review-watchdog.yml/enable',
+    'github:review-model-check.yml/enable',
+    'github:review-pr.yml/enable',
+    'mini:' + policyRel,
   ]);
+
+  // When disabling the first old review workflow fails, old repo is already removed from policy.json (never review-off + merge-on).
+  const failHome = fs.mkdtempSync(path.join(tmp, 'cutover-sc15-fail-'));
+  t.after(() => fs.rmSync(failHome, { recursive: true, force: true }));
+  const failPolicyPath = path.join(failHome, policyRel);
+  fs.mkdirSync(path.dirname(failPolicyPath), { recursive: true });
+  fs.writeFileSync(failPolicyPath, rawPolicy, { mode: 0o640 });
+  const failOptions = { home: failHome, installer: null, isolated: true };
+  assert.equal(await runMergeCutover({ manifest, segment: 'all', ...failOptions,
+    prepare: (step, directory, index) => prepareMiniStep(step, failHome, directory, index),
+    execute: (kind, op) => {
+      if (kind === 'mini') return executeMini(op, failOptions);
+      const err = new Error('simulated 502 on ' + op.endpoint);
+      err.httpStatus = 502;
+      throw err;
+    },
+    phases: (append) => runOldRepoShutdown(append, { manifest, shutdown: toReviewShutdown(manifest, fixture()), home: failHome }),
+  }), 1);
+  assert.equal(hasMergePolicyRepo(failHome, oldRepo), false);
+  assert.equal(hasMergePolicyRepo(failHome, newRepo), true);
 
   // Case-insensitive old repo key is also removed; missing new repo is refused without modifying policy.json.
   fs.writeFileSync(policyPath, JSON.stringify({ repos: { 'Xindong/Mivo-Canvas-Plugin': { lane: 'mivo' }, [newRepo]: newPolicyEntry } }, null, 2) + '\n');
