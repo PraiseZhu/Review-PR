@@ -14,6 +14,7 @@ const mirror = root + '/repos/mivo';
 const state = root + '/state/mivo';
 const skill = root + '/skill';
 export const miniPlist = 'Library/LaunchAgents/com.mivo.prereview.mivo.plist';
+const mergePolicyFile = 'praise-merge-runtime/config/policy.json';
 const routers = ['praisebuild', 'praisetriage', 'praisewatch'];
 const productRules = 'Library/Application Support/Cindy/owners/df571e02df2913aaa537/bots/bot_1793900094540_m0fggd/workspace/product-rules-check';
 const independentOps = project + '/_ops/mivo-canvas-plugin';
@@ -190,10 +191,27 @@ export function readMergeMini(manifest, options, { skillSha, verifyMergeVersion,
   const deployed = fileDigest(localPath(home, 'praise-merge-runtime/VERSION')).trim();
   if (!shaRE.test(deployed) || !verifyMergeVersion(deployed)) throw new Error('Mini 合并伙伴未部署含 #52/#61 的版本：' + deployed.slice(0, 40));
   const mergePolicy = readMergePolicy(deployed);
-  editJson('praise-merge-runtime/config/policy.json', (policy) => {
-    if (!policy.repos?.[oldRepo] || !mergePolicy) throw new Error('合并伙伴缺老仓策略或新仓官方模板');
-    if (policy.repos[newRepo] && toCanonicalJson(policy.repos[newRepo]) !== toCanonicalJson(mergePolicy)) throw new Error('合并伙伴已存在不同的新仓策略');
-    policy.repos[newRepo] = mergePolicy;
+  const config = JSON.parse(fileDigest(localPath(home, MINI_CONFIG_REL)));
+  const pending = config.targetRepo !== newRepo || config.workflowRepo !== newRepo;
+  if (!['dry-run', 'live'].includes(config.mode) || config.workflowRef !== (pending ? manifest.oldBranch : defaultBranch) ||
+      pending && (config.targetRepo !== oldRepo || config.workflowRepo !== oldRepo)) throw new Error('Mini 实例不是已知的新/老仓状态');
+  const alreadyLiveOnNew = !pending && config.mode === 'live';
+  editJson(mergePolicyFile, (policy) => {
+    if (!policy || typeof policy !== 'object' || Array.isArray(policy) ||
+        !policy.repos || typeof policy.repos !== 'object' || Array.isArray(policy.repos)) {
+      throw new Error('合并伙伴 policy.json 缺少 repos 对象');
+    }
+    const oldKeys = Object.keys(policy.repos).filter((key) => key.toLowerCase() === oldRepo.toLowerCase());
+    const newKeys = Object.keys(policy.repos).filter((key) => key.toLowerCase() === newRepo.toLowerCase());
+    if (newKeys.length > 1) throw new Error('合并伙伴 policy.json 存在重复的新仓条目');
+    const existingNew = newKeys.length ? policy.repos[newKeys[0]] : null;
+    if (!mergePolicy) throw new Error('合并伙伴缺老仓策略或新仓官方模板');
+    if (existingNew && toCanonicalJson(existingNew) !== toCanonicalJson(mergePolicy)) throw new Error('合并伙伴已存在不同的新仓策略');
+    if (!oldKeys.length) {
+      if (alreadyLiveOnNew && existingNew) return;
+      throw new Error('合并伙伴缺老仓策略或新仓官方模板');
+    }
+    if (!existingNew) policy.repos[newRepo] = mergePolicy;
   });
   editJson('.config/pr-steward/profile.json', (profile) => {
     addRepo(profile.repos, 'PR 总管 repos');
@@ -229,10 +247,6 @@ export function readMergeMini(manifest, options, { skillSha, verifyMergeVersion,
   if (candidates.length !== 1) throw new Error('扫地僧 watch-cleanup.mjs 找不到或有多份；不改');
   edit(candidates[0], (text) => toSweeperScript(text, oldRepo, newRepo));
 
-  const config = JSON.parse(fileDigest(localPath(home, MINI_CONFIG_REL)));
-  const pending = config.targetRepo !== newRepo || config.workflowRepo !== newRepo;
-  if (!['dry-run', 'live'].includes(config.mode) || config.workflowRef !== (pending ? manifest.oldBranch : defaultBranch) ||
-      pending && (config.targetRepo !== oldRepo || config.workflowRepo !== oldRepo)) throw new Error('Mini 实例不是已知的新/老仓状态');
   const checkout = ensureRepo(home, skill);
   const oldSha = git(checkout, 'rev-parse', 'HEAD');
   if (!shaRE.test(oldSha) || git(checkout, 'status', '--porcelain') || !shaRE.test(skillSha)) throw new Error('Mini skill 不干净或 SHA 无法核对');
@@ -262,6 +276,34 @@ export function toLiveMiniStep(home) {
   const previous = fileDigest(localPath(home, MINI_CONFIG_REL));
   const config = JSON.parse(previous);
   return scriptStep(MINI_CONFIG_REL, previous, config.mode === 'live' ? previous : JSON.stringify({ ...config, mode: 'live' }, null, 2) + '\n', config.mode, 'live');
+}
+
+function readMergePolicyJson(home) {
+  const previous = fileDigest(localPath(home, mergePolicyFile));
+  const policy = JSON.parse(previous);
+  if (!policy || typeof policy !== 'object' || Array.isArray(policy) ||
+      !policy.repos || typeof policy.repos !== 'object' || Array.isArray(policy.repos)) {
+    throw new Error('合并伙伴 policy.json 缺少 repos 对象');
+  }
+  return { previous, policy };
+}
+
+export function hasMergePolicyRepo(home, repo) {
+  const { policy } = readMergePolicyJson(home);
+  return Object.keys(policy.repos).some((key) => key.toLowerCase() === repo.toLowerCase());
+}
+
+export function toMergePolicyShutdownStep(manifest, home) {
+  const { oldRepo, newRepo } = manifest;
+  if (oldRepo.toLowerCase() === newRepo.toLowerCase()) throw new Error('执行段的新旧仓不能相同');
+  const { previous, policy } = readMergePolicyJson(home);
+  const newKeys = Object.keys(policy.repos).filter((key) => key.toLowerCase() === newRepo.toLowerCase());
+  if (!newKeys.length) throw new Error('合并伙伴 policy.json 缺少新仓策略，拒绝停接老仓：' + newRepo);
+  const oldKeys = Object.keys(policy.repos).filter((key) => key.toLowerCase() === oldRepo.toLowerCase());
+  if (!oldKeys.length) return toStep('停接老仓', mergePolicyFile, null, 'removed');
+  for (const key of oldKeys) delete policy.repos[key];
+  const next = JSON.stringify(policy, null, 2) + '\n';
+  return toStep('停接老仓', mergePolicyFile, oldRepo, 'removed', { type: 'file', file: mergePolicyFile, previous, next });
 }
 
 

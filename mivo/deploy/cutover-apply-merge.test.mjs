@@ -7,10 +7,10 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { toManifest } from './cutover-lib.mjs';
 import { mergeChecks, mergeApprovals, readCutoverPr, readReviewSkillSha, readyLabel, toMergeGitHubPlan, toReviewShutdown } from './cutover-apply-github.mjs';
-import { checkRouterRelease, executeMini, miniPlist, prepareMiniStep, readMergeMini, toMonitorScript, toSweeperScript, undoMini } from './cutover-apply-mini.mjs';
+import { checkRouterRelease, executeMini, hasMergePolicyRepo, miniPlist, prepareMiniStep, readMergeMini, toLiveMiniStep, toMergePolicyShutdownStep, toMonitorScript, toSweeperScript, undoMini } from './cutover-apply-mini.mjs';
 import { readJournal, runMergeCutover, runRollback } from './cutover-apply.mjs';
 import { toRunnerBatch, waitForSeats } from './cutover-apply-server.mjs';
-import { checkMergeIntakePolicy, verifySelfTestResult } from './cutover-apply-merge.mjs';
+import { checkMergeIntakePolicy, runOldRepoShutdown, verifySelfTestResult } from './cutover-apply-merge.mjs';
 import { toCutoverInventory } from './cutover-apply-cindy.mjs';
 import { praiseBuildProbes, verifyPraiseBuildRoutes } from './cutover-apply-praisebuild.mjs';
 
@@ -345,4 +345,120 @@ test('SC5/SC6: scoped fresh install archives just the instance and restores conf
     assert.equal(kind, 'mini'); undoMini(op, directory, options);
   } });
   for (const [name, bytes] of original) assert.deepEqual(fs.readFileSync(file(name)), bytes, name);
+
+  // SC15: pre-cutover missing old repo is still rejected; full mini + live + shutdown allows post-shutdown re-run and restores original bytes on rollback
+  write(policy, { repos: { [newRepo]: deps.readMergePolicy() } });
+  assert.throws(() => readMergeMini(rehearse, options, deps), /缺老仓策略/);
+  fs.writeFileSync(file(policy), original.get(policy));
+  const fullSteps = readMergeMini(rehearse, options, deps);
+  const githubOps = [];
+  const githubUndos = [];
+  assert.equal(await runMergeCutover({ manifest: rehearse, segment: 'all', ...options,
+    prepare: (step, directory, index) => prepareMiniStep(step, home, directory, index),
+    execute: (kind, op) => kind === 'mini' ? executeMini(op, options) : githubOps.push(op),
+    phases: async (append) => {
+      await append('mini', fullSteps);
+      await append('mini', [toLiveMiniStep(home)]);
+      await runOldRepoShutdown(append, { manifest: rehearse, shutdown: toReviewShutdown(rehearse, fixture()), home });
+    },
+  }), 0);
+  assert.equal(hasMergePolicyRepo(home, oldRepo), false);
+  assert.equal(hasMergePolicyRepo(home, newRepo), true);
+  assert.deepEqual(githubOps.map(({ endpoint }) => endpoint.split('/').slice(-2).join('/')), [
+    'review-pr.yml/disable', 'review-model-check.yml/disable', 'review-watchdog.yml/disable',
+  ]);
+  const rerunSteps = readMergeMini(rehearse, options, deps);
+  assert.equal(rerunSteps.find(({ target }) => target === policy).skip, true);
+  assert.equal(toMergePolicyShutdownStep(rehearse, home).skip, true);
+  const journals = fs.readdirSync(dir).filter((entry) => entry !== journal);
+  assert.equal(journals.length, 1);
+  runRollback({ ...readJournal(path.join(dir, journals[0]), home), undo: (op, directory, kind) => {
+    if (kind === 'mini') undoMini(op, directory, options);
+    else githubUndos.push(op);
+  } });
+  assert.deepEqual(githubUndos.map(({ endpoint }) => endpoint.split('/').slice(-2).join('/')), [
+    'review-watchdog.yml/enable', 'review-model-check.yml/enable', 'review-pr.yml/enable',
+  ]);
+  for (const [name, bytes] of original) assert.deepEqual(fs.readFileSync(file(name)), bytes, name);
+});
+
+test('SC15: stopping old review workflows also removes old repo from praise-merge policy, preserves new repo, restores exact bytes on rollback, and stays read-only without --yes', async (t) => {
+  const tmp = fs.realpathSync(os.tmpdir());
+  const home = fs.mkdtempSync(path.join(tmp, 'cutover-sc15-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const policyRel = 'praise-merge-runtime/config/policy.json';
+  const policyPath = path.join(home, policyRel);
+  fs.mkdirSync(path.dirname(policyPath), { recursive: true });
+  const newPolicyEntry = {
+    lane: 'mivo',
+    mivo_integration: false,
+    mivo_require_non_admin_approval: true,
+    required_checks: ['mivo-policy', 'mivo-verify', 'review-pr'],
+    auto_intake: { label: readyLabel, label_actors: ['praisebuild[bot]'], base: 'main', authors: ['PraiseZhu'] },
+  };
+  const personalEntry = { lane: 'personal', required_checks: 'all', e2e: 'required' };
+  // Deliberately non-standard spacing & key order to prove byte-for-byte restoration of the old repo section.
+  const rawPolicy = '{\n  "repos": {\n' +
+    '    "xindong/mivo-canvas-plugin": { "lane": "mivo", "auto_intake": { "label": "review:merge-ready" } },\n' +
+    '    "xindong/cindy-mivo-plugin": ' + JSON.stringify(newPolicyEntry) + ',\n' +
+    '    "PraiseZhu/*": ' + JSON.stringify(personalEntry) + '\n  }\n}\n';
+  fs.writeFileSync(policyPath, rawPolicy, { mode: 0o640 });
+  const originalBytes = fs.readFileSync(policyPath);
+  const manifestPath = path.join(home, 'manifest.json');
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+
+  // Unconfirmed commands stay strictly read-only and advertise stopping praise-merge old repo.
+  for (const argv of [['--plan'], ['--apply', 'all']]) {
+    const res = spawnSync(process.execPath, [cli, '--manifest', manifestPath, ...argv],
+      { encoding: 'utf8', env: { HOME: home, TMPDIR: tmp, PATH: '' } });
+    assert.equal(res.status, 0, res.stderr + res.stdout);
+    assert.match(res.stdout, /合并伙伴停接老仓/);
+    assert.deepEqual(fs.readFileSync(policyPath), originalBytes);
+    assert.equal(fs.existsSync(path.join(home, 'mivo-prereview')), false);
+  }
+
+  // Same shutdown step disables the 3 old review workflows (not pr-handoff) and removes old repo from policy.json.
+  const githubOps = [];
+  const githubUndos = [];
+  const options = { home, installer: null, isolated: true };
+  assert.equal(await runMergeCutover({ manifest, segment: 'all', ...options,
+    prepare: (step, directory, index) => prepareMiniStep(step, home, directory, index),
+    execute: (kind, op) => kind === 'mini' ? executeMini(op, options) : githubOps.push(op),
+    phases: (append) => runOldRepoShutdown(append, { manifest, shutdown: toReviewShutdown(manifest, fixture()), home }),
+  }), 0);
+  assert.deepEqual(githubOps.map(({ endpoint }) => endpoint.split('/').slice(-2).join('/')), [
+    'review-pr.yml/disable', 'review-model-check.yml/disable', 'review-watchdog.yml/disable',
+  ]);
+  const updated = JSON.parse(fs.readFileSync(policyPath, 'utf8'));
+  assert.equal(hasMergePolicyRepo(home, oldRepo), false);
+  assert.equal(Object.keys(updated.repos).some((key) => key.toLowerCase() === oldRepo), false);
+  assert.deepEqual(updated.repos[newRepo], newPolicyEntry);
+  assert.deepEqual(updated.repos['PraiseZhu/*'], personalEntry);
+  assert.equal(toMergePolicyShutdownStep(manifest, home).skip, true);
+
+  // Rollback restores policy.json (including old repo section) byte-for-byte and re-enables old workflows.
+  const backupDir = path.join(home, 'mivo-prereview/cutover-backup');
+  const [journal] = fs.readdirSync(backupDir);
+  runRollback({ ...readJournal(path.join(backupDir, journal), home), undo: (op, directory, kind) => {
+    if (kind === 'mini') undoMini(op, directory, options);
+    else githubUndos.push(op);
+  } });
+  assert.deepEqual(fs.readFileSync(policyPath), originalBytes);
+  assert.equal(fs.statSync(policyPath).mode & 0o777, 0o640);
+  assert.deepEqual(githubUndos.map(({ endpoint }) => endpoint.split('/').slice(-2).join('/')), [
+    'review-watchdog.yml/enable', 'review-model-check.yml/enable', 'review-pr.yml/enable',
+  ]);
+
+  // Case-insensitive old repo key is also removed; missing new repo is refused without modifying policy.json.
+  fs.writeFileSync(policyPath, JSON.stringify({ repos: { 'Xindong/Mivo-Canvas-Plugin': { lane: 'mivo' }, [newRepo]: newPolicyEntry } }, null, 2) + '\n');
+  const caseStep = toMergePolicyShutdownStep(manifest, home);
+  assert.equal(caseStep.skip, false);
+  executeMini(caseStep.operation, options);
+  assert.equal(hasMergePolicyRepo(home, oldRepo), false);
+  assert.equal(hasMergePolicyRepo(home, newRepo), true);
+
+  const missingNewRaw = JSON.stringify({ repos: { [oldRepo]: { lane: 'mivo' } } }, null, 2) + '\n';
+  fs.writeFileSync(policyPath, missingNewRaw);
+  assert.throws(() => toMergePolicyShutdownStep(manifest, home), /缺少新仓策略，拒绝停接老仓/);
+  assert.equal(fs.readFileSync(policyPath, 'utf8'), missingNewRaw);
 });
