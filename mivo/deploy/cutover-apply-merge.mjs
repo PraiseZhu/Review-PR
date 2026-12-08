@@ -86,6 +86,16 @@ export function verifySelfTestResult(result, { manifest, head, skillSha, firstBa
     new Set(Array.from({ length: firstBatch }, (_, i) => 'mivo-review-l20-1-' + (i + 1))).has(result.mivo.runnerName);
 }
 
+// 轮次目录名是 round-<轮次号>，结果文件的 runId 就是这个轮次号；派发记录 dispatch-intent 不带轮次号
+// （mivo/prereview/round.mjs 的 dispatchReview 只写 pr、head、dispatchId、intentAt 等，绑定后加 Actions 的 runId）。
+// 对得上就返回结果里的 Actions run 号，否则返回 null。
+export function matchSelfTestRound(name, result, dispatched, { selfTestPr, head, started }) {
+  const id = String(result?.mivo?.runId ?? '');
+  if (dispatched?.pr !== selfTestPr || dispatched.head !== head || result?.runId !== name.slice('round-'.length) ||
+      !/^\d+$/.test(id) || Date.parse(dispatched.intentAt) < started) return null;
+  return id;
+}
+
 async function waitForSelfTest({ manifest, home, skillSha, head, started }) {
   const deadline = started + manifest.server.timeoutSeconds * 1000;
   const { selfTestPr, newRepo } = manifest;
@@ -101,9 +111,8 @@ async function waitForSelfTest({ manifest, home, skillSha, head, started }) {
       if (!fs.existsSync(file) || !fs.existsSync(intent) || fs.statSync(file).mtimeMs < started) continue;
       const result = JSON.parse(fs.readFileSync(file, 'utf8'));
       const dispatched = JSON.parse(fs.readFileSync(intent, 'utf8'));
-      const id = String(result.mivo?.runId ?? '');
-      if (dispatched.pr !== selfTestPr || dispatched.head !== head || result.runId !== dispatched.roundId ||
-          !/^\d+$/.test(id) || Date.parse(dispatched.intentAt) < started) continue;
+      const id = matchSelfTestRound(name, result, dispatched, { selfTestPr, head, started });
+      if (!id) continue;
       const run = gh('repos/' + newRepo + '/actions/runs/' + id);
       if (run.event !== 'workflow_dispatch' || run.path?.split('@')[0] !== '.github/workflows/review-pr.yml' ||
           run.display_title !== 'review-pr #' + selfTestPr + ' ' + dispatched.dispatchId || Date.parse(run.created_at) + 1000 < started) continue;

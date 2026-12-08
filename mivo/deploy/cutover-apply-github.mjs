@@ -169,12 +169,16 @@ export function readGitHubState(manifest) {
 }
 
 const labelBody = ({ name, color, description }) => ({ name, color, description: description ?? '' });
+// GitHub 读回 pull_request 规则时会补上这几项默认值（2026-12-08 实查 xindong/mivo-canvas-plugin 的 main-squash-only），
+// 建规则时不传；只在等于默认值时去掉再比较，非默认值照常算不同。
+const pullRequestDefaults = { dismissal_restriction: { enabled: false, allowed_actors: [] }, required_reviewers: [],
+  require_extra_approval_for_unattributed_changes: false };
 const comparableRuleSet = (body) => ({
   ...body,
   rules: body.rules.map((rule) => {
-    const restriction = rule.parameters?.dismissal_restriction;
-    if (rule.type !== 'pull_request' || !same(restriction, { enabled: false, allowed_actors: [] })) return rule;
-    const { dismissal_restriction: ignored, ...parameters } = rule.parameters;
+    if (rule.type !== 'pull_request' || !rule.parameters) return rule;
+    const parameters = Object.fromEntries(Object.entries(rule.parameters)
+      .filter(([key, value]) => !Object.hasOwn(pullRequestDefaults, key) || !same(value, pullRequestDefaults[key])));
     return { ...rule, parameters };
   }),
 });

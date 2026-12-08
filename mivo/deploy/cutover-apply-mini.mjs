@@ -178,7 +178,8 @@ export function readMergeMini(manifest, options, { skillSha, verifyMergeVersion,
     if (Object.hasOwn(router, 'writePermissions') && router.writePermissions?.issues !== 'write') {
       throw new Error('PraiseBuild writePermissions 缺少 issues: write');
     }
-    if (Object.hasOwn(router, 'tokenPermissions') && router.tokenPermissions?.administration !== 'read') {
+    // 省略 tokenPermissions 时分流器用默认读权限，里面没有 administration，所以必须显式写出。
+    if (router.tokenPermissions?.administration !== 'read') {
       throw new Error('PraiseBuild tokenPermissions 缺少 administration: read');
     }
     const id = praiseBuildId ?? manifest.rehearsalInstallationIds?.praisebuild;
@@ -493,7 +494,10 @@ export function executeMini(op, { home, installer }) {
     if (!installer) {
       const service = 'gui/' + process.getuid();
       if (op.type === 'launchd-stop') run('launchctl', ['bootout', checkLaunchdIdle()]);
-      else run('launchctl', ['bootstrap', service, localPath(home, miniPlist)]);
+      // 停止那步在 bootout 之前失败时服务仍在加载；回滚再 bootstrap 会被 macOS 拒绝（退出 5），已加载就不再启动。
+      else if (spawnSync('launchctl', ['print', service + '/com.mivo.prereview.mivo'], { stdio: 'ignore' }).status !== 0) {
+        run('launchctl', ['bootstrap', service, localPath(home, miniPlist)]);
+      }
     }
   } else if (op.type === 'installer') {
     if (Boolean(installer) !== op.substitute) throw new Error('必须沿用相同的真实/替身安装模式');

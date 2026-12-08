@@ -10,7 +10,7 @@ import { mergeChecks, readCutoverPr, readReviewSkillSha, readyLabel, toMergeGitH
 import { checkRouterRelease, executeMini, hasMergePolicyRepo, miniPlist, prepareMiniStep, readMergeMini, toLiveMiniStep, toMergePolicyShutdownStep, toMonitorScript, toSweeperScript, undoMini } from './cutover-apply-mini.mjs';
 import { readJournal, runMergeCutover, runRollback } from './cutover-apply.mjs';
 import { toRunnerBatch, waitForSeats } from './cutover-apply-server.mjs';
-import { checkMergeIntakePolicy, runOldRepoShutdown, verifySelfTestResult } from './cutover-apply-merge.mjs';
+import { checkMergeIntakePolicy, matchSelfTestRound, runOldRepoShutdown, verifySelfTestResult } from './cutover-apply-merge.mjs';
 import { toCutoverInventory } from './cutover-apply-cindy.mjs';
 import { praiseBuildProbes, verifyPraiseBuildRoutes } from './cutover-apply-praisebuild.mjs';
 
@@ -28,6 +28,10 @@ const formerApprovals = { target: 'branch', enforcement: 'active', conditions: {
   name: 'mivo-merge-approvals', bypass_actors: [{ actor_id: 5, actor_type: 'RepositoryRole', bypass_mode: 'pull_request' }],
   rules: [{ type: 'pull_request', parameters: { required_approving_review_count: 1 } }] };
 const slack = ['merge-thanks.yml', 'slack-issue-inbound.yml'];
+// GitHub 读回 pull_request 规则时补上的默认字段（2026-12-08 实查 xindong/mivo-canvas-plugin 的 main-squash-only）。
+const asReadBack = (rule, extra = {}) => ({ ...rule, rules: rule.rules.map((entry) => entry.type !== 'pull_request' ? entry : { ...entry,
+  parameters: { ...entry.parameters, dismissal_restriction: { allowed_actors: [], enabled: false },
+    require_extra_approval_for_unattributed_changes: false, required_reviewers: [], ...extra } }) });
 const workflows = (names, state) => names.map((file) => ({ path: '.github/workflows/' + file, state }));
 const vars = (values) => Object.entries(values).map(([name, value]) => ({ name, value }));
 const labels = (names) => names.map((name) => ({ name, color: 'cccccc' }));
@@ -71,7 +75,7 @@ test('SC6: rollback deletes only an unchanged rule A; any other ruleset is refus
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const log = path.join(dir, 'calls.log');
   const body = path.join(dir, 'ruleset.json');
-  fs.writeFileSync(body, JSON.stringify({ id: 9, ...mergeChecks }));
+  fs.writeFileSync(body, JSON.stringify({ id: 9, ...asReadBack(mergeChecks) }));
   fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/sh\necho "$3 $4" >> "$GH_LOG"\n[ "$3" = GET ] && cat "$GH_BODY"\nexit 0\n', { mode: 0o755 });
   const saved = { PATH: process.env.PATH, GH_LOG: process.env.GH_LOG, GH_BODY: process.env.GH_BODY };
   t.after(() => {
@@ -87,11 +91,14 @@ test('SC6: rollback deletes only an unchanged rule A; any other ruleset is refus
   fs.rmSync(log);
   assert.throws(() => undoGitHub({ method: 'DELETE', endpoint, expectedRule: formerApprovals }, manifest), /A 规则集（mivo-merge-checks），不删除/);
   assert.equal(fs.existsSync(log), false, '不是 A 的规则集不该再读或删');
+  fs.writeFileSync(body, JSON.stringify({ id: 9, ...asReadBack(mergeChecks, { required_reviewers: [{ minimum_approvals: 1 }] }) }));
+  assert.throws(() => undoGitHub({ method: 'DELETE', endpoint, expectedRule: mergeChecks }, manifest), /A 规则集（mivo-merge-checks），不删除/);
+  assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n'), ['GET ' + endpoint], '读回后被人改过的 A 只读不删');
 });
 
 test('SC3: repeated GitHub stage preserves live mode and produces no writes', () => {
   const state = fixture();
-  state.newRules.push({ name: mergeChecks.name, body: mergeChecks });
+  state.newRules.push({ name: mergeChecks.name, body: asReadBack(mergeChecks) });
   state.oldVariables = vars({ MIVO_SLACK_CHANNEL_ID: 'C_TEST', MIVO_SLACK_INBOUND_ENABLED: 'false' });
   state.newVariables = vars({ MIVO_SLACK_CHANNEL_ID: 'C_TEST', MIVO_SLACK_INBOUND_ENABLED: 'true', MIVO_REVIEW_MODE: 'live',
     MIVO_REVIEW_RUNNER_LABEL: 'mivo-review', MIVO_REVIEW_SKILL_SHA: skillSha, MIVO_REVIEW_WATCHDOG_ISSUE: '50' });
@@ -163,6 +170,48 @@ test('SC7: only a clean full dry-run report on the same head, skill and first-ba
   for (const patch of [{ head: skillSha }, { reviewClean: false }, { mivo: { ...result.mivo, runnerName: 'mivo-review-l20-1-6' } }]) {
     assert.equal(verifySelfTestResult({ ...result, ...patch }, binding), false);
   }
+});
+
+test('SC7: self-test evidence is matched by the round directory, as Mini really writes dispatch-intent', () => {
+  const name = 'round-d2364545-8c37-41ea-92c0-c8cd019c5808';
+  const started = Date.parse('2026-12-09T06:00:00Z');
+  // 字段照 Mini 上真实的 dispatch-intent（bound 状态）：没有轮次号。
+  const dispatched = { pr: 100, head, dispatchId: 'd-1', attempt: 1, claimAttempt: 1, tier: 'standard', action: 'review',
+    intentAt: '2026-12-09T06:10:00Z', state: 'bound', gateResult: {}, sentAt: '2026-12-09T06:10:01Z', runId: 48008234680, boundAt: '2026-12-09T06:10:30Z' };
+  const result = { runId: name.slice('round-'.length), pr: 100, head, mivo: { runId: 48008234680 } };
+  const options = { selfTestPr: 100, head, started };
+  assert.equal(matchSelfTestRound(name, result, dispatched, options), '48008234680');
+  assert.equal(matchSelfTestRound('round-fff7fb08-5f0b-48c1-bfd0-a6fb5844dc27', result, dispatched, options), null);
+  assert.equal(matchSelfTestRound(name, { ...result, mivo: {} }, dispatched, options), null);
+  assert.equal(matchSelfTestRound(name, result, { ...dispatched, pr: 101 }, options), null);
+  assert.equal(matchSelfTestRound(name, result, { ...dispatched, head: 'c'.repeat(40) }, options), null);
+  assert.equal(matchSelfTestRound(name, result, { ...dispatched, intentAt: '2026-12-09T05:59:59Z' }, options), null);
+});
+
+test('SC6: rollback restarts the prereview service only when it is not already loaded', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'launchd-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const home = path.join(dir, 'home');
+  fs.mkdirSync(path.join(home, path.dirname(miniPlist)), { recursive: true });
+  fs.writeFileSync(path.join(home, miniPlist), 'plist');
+  const log = path.join(dir, 'calls.log');
+  fs.writeFileSync(path.join(dir, 'launchctl'), '#!/bin/sh\necho "$1" >> "$LAUNCHCTL_LOG"\n[ "$1" = print ] && exit "$LAUNCHCTL_PRINT"\n' +
+    '[ "$1" = bootstrap ] && [ "$LAUNCHCTL_PRINT" = 0 ] && exit 5\nexit 0\n', { mode: 0o755 });
+  const saved = { PATH: process.env.PATH, LAUNCHCTL_LOG: process.env.LAUNCHCTL_LOG, LAUNCHCTL_PRINT: process.env.LAUNCHCTL_PRINT };
+  t.after(() => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  Object.assign(process.env, { PATH: dir + path.delimiter + process.env.PATH, LAUNCHCTL_LOG: log, LAUNCHCTL_PRINT: '0' });
+  const start = { type: 'launchd-start', substitute: false };
+  executeMini(start, { home });
+  assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n'), ['print'], '停止那步没停成时服务仍在加载，回滚不再 bootstrap');
+  fs.rmSync(log);
+  process.env.LAUNCHCTL_PRINT = '113';
+  executeMini(start, { home });
+  assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n'), ['print', 'bootstrap']);
 });
 
 test('SC7: PraiseBuild probes use the exact new-repo requests and reject personal-account routes', () => {
@@ -343,6 +392,7 @@ test('SC5/SC6: scoped fresh install archives just the instance and restores conf
     [{ routes: { writes: true } }, /adminRead/],
     [{ writePermissions: { actions: 'write' } }, /issues: write/],
     [{ tokenPermissions: { metadata: 'read' } }, /administration: read/],
+    [{ tokenPermissions: undefined }, /administration: read/],
   ]) {
     write(router, { ...buildConfig, ...change });
     assert.throws(() => readMergeMini(rehearse, options, deps), message);
