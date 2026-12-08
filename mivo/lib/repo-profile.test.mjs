@@ -75,6 +75,11 @@ test('新仓格式、交接与产品规则、CI 引用来自同一仓档案', ()
     { 改动与效果: true, 验证: true, 风险与回滚: true });
   assert.deepEqual(profileFormatSections('~~~\n## 改动与效果\n例子\n~~~\n## 验证\n## 风险与回滚\n<!-- 占位 -->', rules.featureSections),
     { 改动与效果: false, 验证: false, 风险与回滚: false });
+  // 新仓 CI（collaboration-policy.mjs 的 declaredScope）认围栏、引用和缩进里的正文；空围栏仍算没填。
+  assert.deepEqual(profileFormatSections('## 改动与效果\n    缩进说明\n## 验证\n```bash\nmise run verify:canvas\n```\n## 风险与回滚\n> revert 本 PR 即可', rules.featureSections),
+    { 改动与效果: true, 验证: true, 风险与回滚: true });
+  assert.deepEqual(profileFormatSections('## 改动与效果\n已改\n## 验证\n```\n```\n## 风险与回滚\n不涉及', rules.featureSections),
+    { 改动与效果: true, 验证: false, 风险与回滚: true });
   const calls = [];
   const gitFn = (args) => { calls.push(args); return { ok: true, stdout: '' }; };
   const review = readHandoffReview({ prNumber: 7, head: HEAD, gitFn, paths: profile.paths });

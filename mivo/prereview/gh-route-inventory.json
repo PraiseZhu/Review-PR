@@ -7,10 +7,10 @@
   "mivo/lib"
  ],
  "classifier": {
-  "repo": "xindong/mivo-canvas-plugin",
-  "path": "scripts/ops/gh-app-router/classify.mjs",
-  "commit": "e1b1f040fabf90ac6c8d134b133904463a4a6214",
-  "sha256": "e2b7ab94747656fd96c0745ab3f08b3196f86efba1ba1f52e99842685ee3a114",
+  "repo": "PraiseZhu/Review-PR",
+  "path": "mivo/gh-app-router/classify.mjs",
+  "commit": "292982e75426b0a5d1fe79692122dabe83071557",
+  "sha256": "3af7285dffb65b88392f16d263164ff2c36d45f0d2d8dec2cbda861791d7f332",
   "previousCommit": "077a4bb56",
   "previousSha256": "12dd0e7f9f7082d1c650424f66d40ca972c9e575d5a7771178d533110cb09245",
   "legacyBodySha256": "12dd0e7f9f7082d1c650424f66d40ca972c9e575d5a7771178d533110cb09245",
@@ -996,11 +996,7 @@
       "DELETE",
       "repos/xindong/cindy-mivo-plugin/issues/7/labels/mivo-review%3Amerge-ready"
      ],
-     "expected": "user",
-     "keep": {
-      "category": "write-not-allowlisted",
-      "reason": "xindong/mivo-canvas-plugin#1752 的 Mini 写白名单不含新仓的 mivo-review:merge-ready；迁移前需扩展 App 路由。"
-     }
+     "expected": "app-write"
     }
    ]
   },
@@ -1034,11 +1030,7 @@
       "DELETE",
       "repos/xindong/cindy-mivo-plugin/issues/7/labels/mivo-review%3Amerge-ready"
      ],
-     "expected": "user",
-     "keep": {
-      "category": "write-not-allowlisted",
-      "reason": "xindong/mivo-canvas-plugin#1752 的 Mini 写白名单不含新仓的 mivo-review:merge-ready；迁移前需扩展 App 路由。"
-     }
+     "expected": "app-write"
     }
    ]
   },
@@ -2494,13 +2486,9 @@
       "-f",
       "per_page=100"
      ],
-     "expected": "user",
-     "serverRoute": "user",
-     "legacyServerRoute": "user",
-     "keep": {
-      "category": "repo-admin-list",
-      "reason": "服务器用 PraiseBuild 管理读令牌；Mini 新仓的管理端点需在迁移前配置 App 路由。"
-     }
+     "expected": "app",
+     "serverRoute": "app",
+     "legacyServerRoute": "user"
     }
    ]
   },
