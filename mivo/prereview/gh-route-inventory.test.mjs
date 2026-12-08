@@ -1171,10 +1171,8 @@ test('清单里没有 ownerPending、没有任何 flipsIn(读侧 #1751、身份�
   for (const [e, c] of mentions) assert.equal(c.keep?.category, 'praisezhu-exception', `${e.id}/${c.name}: #173 只能出现在 praisezhu-exception 的 reason 里`);
 });
 
-// 白名单外、分类器仍判 PraiseZhu 的 4 个写:原因要写进 reason(见 keep 的 reason 字段)。
+// 白名单外、分类器仍判 PraiseZhu 的 5 个写:原因要写进 reason(见 keep 的 reason 字段)。
 const WRITE_NOT_ALLOWLISTED = [
-  ['round.run_gh.8b66cb29f5', 'new-repo', 'write_method', /mivo-review:merge-ready/],
-  ['round.run_gh.642627cf81', 'new-repo', 'write_method', /mivo-review:merge-ready/],
   ['bypass-reason.gh.7d66324b2a', 'sample', 'fields_without_get', /隐式 POST/],
   ['request-changes-reviewed-pr.write.9215adc842', 'sample', 'write_method', /pulls\/<N>\/comments/],
   ['resolve-threads.ghGraphql.8de05a9f6f', 'mutation', 'graphql_mutation', /GraphQL mutation/],
@@ -1191,6 +1189,9 @@ const MANAGED_LABEL_WRITES = [
   ['lib.ghFn.fb2b3a6c1a', 'sample', 'label_create'],
   ['lib.ghFn.0f9646b182', 'sample', 'label_create'],
   ['lib.ghFn.031d975f12', 'sample', 'label_edit'],
+  // PraiseZhu/Review-PR#269:新仓分流器只放行 PraiseBuild 摘新仓的 mivo-review:merge-ready
+  ['round.run_gh.8b66cb29f5', 'new-repo', 'issue_label_remove'],
+  ['round.run_gh.642627cf81', 'new-repo', 'issue_label_remove'],
 ];
 
 test('SC1:#1752 写侧翻转——白名单内的写判 app-write(四类权限都有),白名单外的 5 个写标 write-not-allowlisted,服务器读 wrapper 里仍是 user', () => {
@@ -1199,7 +1200,8 @@ test('SC1:#1752 写侧翻转——白名单内的写判 app-write(四类权限�
   // + 草稿 PR 摘 review:merge-ready(PraiseZhu/Review-PR#215)的 1 个 issues 类写
   // + 同一个熔断 issue 留言调用转给兜底人时留补名册说明(#219)的 1 个样本
   // + 自动任务 issue(PraiseZhu/Review-PR#246)开 issue 1 个(issues 类)、在 PR 下发关联评论 1 个(pull_requests 类)
-  assert.equal(appWrites.length, 41);
+  // + 新仓摘 mivo-review:merge-ready(PraiseZhu/Review-PR#269 新仓分流例外)2 个 issues 类写
+  assert.equal(appWrites.length, 43);
   // 权限类别只来自分类器:每个 app-write case 当场复算,四类都有覆盖
   const categories = new Set();
   for (const [e, c] of appWrites) {

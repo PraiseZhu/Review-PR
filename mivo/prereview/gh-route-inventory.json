@@ -996,11 +996,7 @@
       "DELETE",
       "repos/xindong/cindy-mivo-plugin/issues/7/labels/mivo-review%3Amerge-ready"
      ],
-     "expected": "user",
-     "keep": {
-      "category": "write-not-allowlisted",
-      "reason": "xindong/mivo-canvas-plugin#1752 的 Mini 写白名单不含新仓的 mivo-review:merge-ready；迁移前需扩展 App 路由。"
-     }
+     "expected": "app-write"
     }
    ]
   },
@@ -1034,11 +1030,7 @@
       "DELETE",
       "repos/xindong/cindy-mivo-plugin/issues/7/labels/mivo-review%3Amerge-ready"
      ],
-     "expected": "user",
-     "keep": {
-      "category": "write-not-allowlisted",
-      "reason": "xindong/mivo-canvas-plugin#1752 的 Mini 写白名单不含新仓的 mivo-review:merge-ready；迁移前需扩展 App 路由。"
-     }
+     "expected": "app-write"
     }
    ]
   },
@@ -2494,13 +2486,9 @@
       "-f",
       "per_page=100"
      ],
-     "expected": "user",
-     "serverRoute": "user",
-     "legacyServerRoute": "user",
-     "keep": {
-      "category": "repo-admin-list",
-      "reason": "服务器用 PraiseBuild 管理读令牌；Mini 新仓的管理端点需在迁移前配置 App 路由。"
-     }
+     "expected": "app",
+     "serverRoute": "app",
+     "legacyServerRoute": "user"
     }
    ]
   },
