@@ -17,7 +17,7 @@ import { join, dirname, resolve, relative, sep, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { atomicWriteJson, parseApiJson, parseScriptResult } from './runtime-io.mjs';
-import { readRepoProfile, profileBodyLines } from './repo-profile.mjs';
+import { readRepoProfile } from './repo-profile.mjs';
 export { readRepoProfile, profileBodyLines } from './repo-profile.mjs';
 import { readRouteConfig, decideReadRoute, appReadEnv, shouldFallbackToUser, recordRoute } from './gh-read-route.mjs';
 import {
@@ -145,11 +145,18 @@ export function loadRules() {
 }
 
 
+// 与目标仓 scripts/ci/collaboration-policy.mjs 的 declaredScope 同口径：去掉 HTML 注释，围栏里的标题不算段落；
+// 围栏、引用和缩进里的正文算段落内容（只贴命令块的「验证」段在目标仓 CI 能过，这里也不能判缺段落）。
 export function profileFormatSections(body, headings) {
   const sections = new Map();
-  let current;
-  for (const line of profileBodyLines(body)) {
-    const heading = /^## (.+?)\s*$/.exec(line);
+  let fence, current;
+  for (const line of String(body ?? '').replace(/<!--[\s\S]*?(?:-->|$)/g, '').split(/\r?\n/)) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (marker && (!fence || (marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()))) {
+      fence = fence ? null : marker[1];
+      continue;
+    }
+    const heading = !fence && /^## (.+?)\s*$/.exec(line);
     if (heading) { current = heading[1]; sections.set(current, false); }
     else if (current && line.trim()) sections.set(current, true);
   }
