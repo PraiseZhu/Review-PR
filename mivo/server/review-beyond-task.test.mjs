@@ -35,11 +35,11 @@ function setup({ findings, state: extraState = {} }) {
   chmodSync(join(work, 'bin', 'gh'), 0o755);
   writeFileSync(join(work, 'input', 'context.json'), JSON.stringify({ pr: 7, meta: {} }));
   writeFileSync(join(work, 'input', 'pr.diff'), DIFF);
-  const input = { targetRepo: 'o/r', workflowRepo: 'o/r', pr: 7, head, base: head, tier: 'standard', prevRunId: '', roundId: 'round-12345678',
+  const input = { targetRepo: 'xindong/mivo-canvas-plugin', workflowRepo: 'xindong/mivo-canvas-plugin', pr: 7, head, base: head, tier: 'standard', prevRunId: '', roundId: 'round-12345678',
     attempt: 1, mode: 'live', action: 'review', skillSha: SKILL_SHA, runId: '42', runUrl: '' };
   writeFileSync(join(work, 'state.json'), JSON.stringify({ version: 1, input, phase: 'prepared', tier: 'standard', warnings: [], errors: [],
     lockToken: 't', authorityDigest: 'd',
-    context: { file: join(work, 'input', 'context.json'), diffFile: join(work, 'input', 'pr.diff'), url: 'https://github.com/o/r/pull/7',
+    context: { file: join(work, 'input', 'context.json'), diffFile: join(work, 'input', 'pr.diff'), url: 'https://github.com/xindong/mivo-canvas-plugin/pull/7',
       evidence: { head, base: head, baseRefName: 'main', diffHash: 'd1' }, baseRefName: 'main', viewerIsAuthor: false },
     current: { specDigest: 'spec-xyz', filePatchHashes: { 'src/a.ts': 'h' }, totalDiffLines: 1, triggerKinds: [] },
     scope: { mode: 'full', reason: '没有上一轮审查记录', files: ['src/a.ts'], previousFindings: [] }, checkRunId: 99, pendingGates: [],
@@ -60,8 +60,8 @@ function publish(work) {
 
 
 const BEYOND_SECTION = '## 任务范围外的问题（不阻断本 PR）';
-const MATERIAL = (over = {}) => ({ version: 1, mode: 'enforce', status: 'read', ref: 'o/r#12', warnings: [], gaps: [],
-  issue: { ref: 'o/r#12', trust: 'plan', trustLabel: '计划方验收标准', trustNote: null,
+const MATERIAL = (over = {}) => ({ version: 1, mode: 'enforce', status: 'read', ref: 'xindong/mivo-canvas-plugin#12', warnings: [], gaps: [],
+  issue: { ref: 'xindong/mivo-canvas-plugin#12', trust: 'plan', trustLabel: '计划方验收标准', trustNote: null,
     sections: { 目标: '兜底快照只保留最新一份。', 范围: '- `main.js`:删旧快照;删失败只记诊断,不影响本次回执', 不做: '- 不改面板侧重放与 ACK 逻辑(`persistRetryReplay.ts` 不动)' },
     scList: [{ sc: 'SC3', description: '旧快照删除失败时本次 put 仍回 ok:true 并记一条诊断;下次 put 再删', layer: 'contract' }], decided: [] },
   parent: null, derived: { scopeOutside: [], blackboxSc: [], depsOpen: [] }, truncated: [], ...over });

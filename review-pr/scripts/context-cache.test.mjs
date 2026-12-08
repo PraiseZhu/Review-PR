@@ -58,7 +58,7 @@ test('immutable context evidence is reusable but never returns mutable gates or 
   } finally { removeFixture(directory); }
 });
 
-test('actual context refresh saves one diff, refreshes mutable threads, and invalidates changed revisions', () => {
+test('actual context refresh saves one diff, refreshes mutable threads, and invalidates changed revisions', async (t) => {
   const directory = fixtureDirectory();
   try {
     const repoRoot = join(directory, 'repo');
@@ -138,11 +138,13 @@ syncBuiltinESMExports();
     const contextFile = join(stateDir, 'context.json');
     const diffFile = join(stateDir, 'pr.diff');
     const readCalls = () => readFileSync(callsFile, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
-    const runContext = (extra = []) => {
-      writeFileSync(fixture, JSON.stringify(server));
+    const runContext = (extra = [], { data = server, rulesFile } = {}) => {
+      writeFileSync(fixture, JSON.stringify(data));
       writeFileSync(callsFile, '');
       return spawnSync(process.execPath, [fileURLToPath(new URL('./context.mjs', import.meta.url)), '1', '--lock-token', token,
-        '--diff-output', diffFile, ...extra], { cwd: repoRoot, env, encoding: 'utf8', windowsHide: true });
+        '--diff-output', diffFile, ...extra], {
+        cwd: repoRoot, env: rulesFile ? { ...env, REVIEW_PR_RULES_FILE: rulesFile } : env, encoding: 'utf8', windowsHide: true,
+      });
     };
     const first = runContext();
     assert.equal(first.status, 0, first.stdout + first.stderr);
@@ -222,5 +224,22 @@ syncBuiltinESMExports();
     assert.equal(dep.status, 0, dep.stdout + dep.stderr);
     assert.deepEqual(JSON.parse(dep.stdout), { ok: true, state: 'MERGED' });
     assert.equal(existsSync(join(repoRoot, 'pr.diff')), false);
+
+    await t.test('SC11:新仓产品确认提示只列真实 UI 文件，超过三项时加「等」', () => {
+      const rulesFile = fileURLToPath(new URL('../config/repos/xindong__cindy-mivo-plugin/pr-rules.json', import.meta.url));
+      const adminAuthority = { ...authority, source: 'repo-admins', codeowners: { path: null, teamHandle: null }, teamMembers: [], teamMemberCount: 0 };
+      writeFileSync(join(stateDir, `maintainer-authority-${token}.json`), JSON.stringify({ ...adminAuthority, digest: computeMaintainerAuthorityDigest(adminAuthority) }));
+      const prefix = 'modules/canvas/src/workspace/editor/';
+      const paths = ['__tests__/Toolbar.test.tsx', 'vite-env.d.ts', 'Toolbar.tsx', 'Panel.tsx', 'Menu.tsx', 'Sidebar.tsx'];
+      const visiblePaths = [`${prefix}Toolbar.tsx`, `${prefix}Panel.tsx`, `${prefix}Menu.tsx`].join(' / ');
+      for (const [changedPaths, expected] of [[paths, `命中 UI 路径(${visiblePaths} 等)`], [paths.slice(0, -1), `命中 UI 路径(${visiblePaths})`]]) {
+        const data = { diff, threads: [], meta: { ...server.meta, title: 'fix: fixture' },
+          files: changedPaths.map((name) => ({ path: prefix + name, additions: 1, deletions: 0 })) };
+        const result = runContext([], { data, rulesFile });
+        assert.equal(result.status, 0, result.stdout + result.stderr);
+        const product = JSON.parse(result.stdout).signoff.triggers.find((trigger) => trigger.kind === 'product');
+        assert.equal(product?.detail, expected);
+      }
+    });
   } finally { removeFixture(directory); }
 });

@@ -257,7 +257,7 @@ function setupCli(t, { scenario = {}, manifestText } = {}) {
   fs.writeFileSync(path.join(bin, 'gh'), FAKE_GH, { mode: 0o755 });
   fs.writeFileSync(path.join(root, 'scenario.json'), JSON.stringify(scenario));
   const manifestFile = path.join(root, 'cutover.json');
-  fs.writeFileSync(manifestFile, manifestText ?? JSON.stringify({ version: 1, oldRepo: OLD, newRepo: NEW, kind: 'fresh' }));
+  fs.writeFileSync(manifestFile, manifestText ?? JSON.stringify({ version: 1, oldRepo: OLD, newRepo: 'xindong/cindy-mivo-plugin', kind: 'fresh' }));
   const env = { ...process.env, HOME: path.join(root, 'home'), PATH: `${bin}${path.delimiter}${process.env.PATH}`,
     FAKE_GH_SCENARIO: path.join(root, 'scenario.json'), FAKE_GH_LOG: path.join(root, 'gh.log') };
   const run = (...args) => spawnSync(process.execPath, [CLI, '--manifest', manifestFile, ...args], { encoding: 'utf8', env, timeout: 60_000 });
@@ -266,7 +266,7 @@ function setupCli(t, { scenario = {}, manifestText } = {}) {
 }
 
 test('命令行 --drift:新仓把存储契约文件搬了目录,报漂移退出 1,并写出旧仓命中数;只读本地 git,不调 gh', (t) => {
-  const f = setupCli(t);
+  const f = setupCli(t, { manifestText: JSON.stringify({ version: 1, oldRepo: OLD, newRepo: OLD, kind: 'fresh' }) });
   const base = ['shared/persist-contract.ts', 'src/a.ts', ...REQUIRED_FILES.map((r) => r.path), 'docs/product-rules/README.md'];
   const scripts = { 'test:unit': 'x' };
   const oldDir = gitTree(f.root, 'old', base, scripts);
@@ -287,7 +287,7 @@ test('命令行 --preview:新仓还不存在时报缺退出 1;全程只发 GET,�
   const dir = gitTree(f.root, 'tree', ['src/a.ts'], {});
   const r = f.run('--preview', '--old-git', dir, '--old-ref', 'HEAD', '--new-git', dir, '--new-ref', 'HEAD');
   assert.equal(r.status, 1, r.stderr);
-  assert.match(r.stdout, /✗ 缺:仓 acme\/mivo-next — 读不到:gh: Not Found \(HTTP 404\)/);
+  assert.match(r.stdout, /✗ 缺:仓 xindong\/cindy-mivo-plugin — 读不到:gh: Not Found \(HTTP 404\)/);
   assert.match(r.stdout, /本机没有 ~\/mivo-prereview,跳过/);
   const calls = f.ghCalls();
   assert.ok(calls.length > 0);
@@ -316,7 +316,7 @@ test('命令行 --preview:Mini 实例配置存在但 JSON 坏了或顶层不是�
 });
 
 test('命令行:参数或清单不对退出 3,一次 gh 都不调;--plan 读旧仓变量拼清单', (t) => {
-  const f = setupCli(t, { scenario: { [`repos/${OLD}/actions/variables`]: '["MIVO_REVIEW_SKILL_SHA","' + 'd'.repeat(40) + '"]\n' } });
+  const f = setupCli(t, { manifestText: JSON.stringify(manifest()), scenario: { [`repos/${OLD}/actions/variables`]: '["MIVO_REVIEW_SKILL_SHA","' + 'd'.repeat(40) + '"]\n' } });
   assert.equal(f.run('--preview', '--plan').status, 3);
   assert.equal(f.run('--prevew').status, 3);
   assert.equal(f.run().status, 3);

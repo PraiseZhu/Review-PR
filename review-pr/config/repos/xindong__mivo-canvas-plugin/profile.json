@@ -1,0 +1,20 @@
+{
+  "rulesFile": "review-pr/config/pr-rules.json",
+  "ruleMapFile": "review-pr/references/rule-map.md",
+  "featuresFile": "mivo/config/review-features.json",
+  "paths": {
+    "repoRules": "agent-use/docs/pr-rules.json",
+    "reviewWorkflow": ".github/workflows/review-pr.yml",
+    "handoffWorkflow": ".github/workflows/pr-handoff.yml",
+    "modelWorkflow": ".github/workflows/review-model-check.yml",
+    "watchdogWorkflow": ".github/workflows/review-watchdog.yml",
+    "ciWorkflow": ".github/workflows/ci.yml",
+    "handoffDir": "docs/pr/",
+    "handoffReadme": "docs/pr/README.md",
+    "handoffCheck": "scripts/pr-handoff/check.mjs",
+    "productRulesDir": "docs/product-rules/"
+  },
+  "externalLabels": [],
+  "handoffScopes": null,
+  "allowOverrides": true
+}

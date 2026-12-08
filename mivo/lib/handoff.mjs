@@ -10,8 +10,11 @@
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
+import { LEGACY_PROFILE } from './repo-profile.mjs';
+import { profileBodyLines } from '../../review-pr/scripts/repo-profile.mjs';
+
 export const HANDOFF_CHECK = 'pr-handoff-gate';
-export const HANDOFF_WORKFLOW_PATH = '.github/workflows/pr-handoff.yml';
+export const HANDOFF_WORKFLOW_PATH = LEGACY_PROFILE.paths.handoffWorkflow;
 export const HANDOFF_MODES = ['off', 'observe', 'enforce'];
 const GATE_MODES = ['observe', 'enforce', 'exempt'];
 const MAX_ITEMS = 20;
@@ -63,14 +66,14 @@ export function toHandoffFacts({ checkRun = null, annotations = [] } = {}) {
  * 数量再多也挤不掉可信记录。任何一步读不到 → present:false 并带 readError(不打回、不挡,只少一份线索)。
  * ghFn(args) → {ok, stdout, stderr}。
  */
-export function readHandoffFacts({ repo, head, ghFn }) {
+export function readHandoffFacts({ repo, head, ghFn, workflowPath = HANDOFF_WORKFLOW_PATH }) {
   const fail = (readError) => ({ ...NONE, readError });
-  const workflowFile = HANDOFF_WORKFLOW_PATH.split('/').pop();
+  const workflowFile = workflowPath.split('/').pop();
   try {
     const listed = ghFn(['api', `repos/${repo}/actions/workflows/${workflowFile}/runs?head_sha=${head}&event=pull_request_target&per_page=20`]);
     if (!listed.ok) return fail(`workflow 运行读取失败:${String(listed.stderr || listed.stdout).trim().slice(0, 160)}`);
     const runs = (JSON.parse(listed.stdout || '{}').workflow_runs ?? [])
-      .filter((r) => r?.path === HANDOFF_WORKFLOW_PATH && r.event === 'pull_request_target' && r.head_sha === head && r.status === 'completed' && Number.isSafeInteger(r.check_suite_id))
+      .filter((r) => r?.path === workflowPath && r.event === 'pull_request_target' && r.head_sha === head && r.status === 'completed' && Number.isSafeInteger(r.check_suite_id))
       .sort((x, y) => y.id - x.id);
     if (!runs.length) return { ...NONE };
     const suiteId = runs[0].check_suite_id;
@@ -79,7 +82,7 @@ export function readHandoffFacts({ repo, head, ghFn }) {
     const checkRun = (JSON.parse(checks.stdout || '{}').check_runs ?? [])
       .filter((c) => c?.name === HANDOFF_CHECK && c.head_sha === head && c.app?.slug === 'github-actions' && c.status === 'completed' && c.check_suite?.id === suiteId)
       .sort((x, y) => y.id - x.id)[0];
-    if (!checkRun) return fail(`${HANDOFF_WORKFLOW_PATH} 最新一次运行里没有已完成的 ${HANDOFF_CHECK}`);
+    if (!checkRun) return fail(`${workflowPath} 最新一次运行里没有已完成的 ${HANDOFF_CHECK}`);
     const notes = ghFn(['api', `repos/${repo}/check-runs/${checkRun.id}/annotations?per_page=100`]);
     if (!notes.ok) return fail(`注解读取失败:${String(notes.stderr || notes.stdout).trim().slice(0, 160)}`);
     return toHandoffFacts({ checkRun, annotations: JSON.parse(notes.stdout || '[]') });
@@ -92,9 +95,28 @@ export function readHandoffFacts({ repo, head, ghFn }) {
  * 判门用:enforce 下需要打回的理由;不需要时返回 []。
  * handoff = ctx.mivoHandoff = {featureMode, facts};firstReview:本 PR 还没有任何一次服务器审查结果。
  */
+export function loadRepoHandoff({ profile, featureMode, body, head, ghFn }) {
+  const scopes = profile.handoffScopes;
+  const declared = scopes ? profileBodyLines(body).flatMap((line) => {
+    const scope = /^变更范围[：:][ \t]*(\w+)[ \t]*$/.exec(line)?.[1];
+    return scope && scope !== 'default' && Object.hasOwn(scopes, scope) ? [scope] : [];
+  }) : [];
+  const scopeMode = scopes ? scopes[declared.length === 1 ? declared[0] : 'default'] : null;
+  const mode = featureMode === 'enforce' && scopeMode === 'observe' ? 'observe' : featureMode;
+  return {
+    featureMode: mode,
+    ...(scopes ? { scopeMode, paths: profile.paths } : {}),
+    facts: mode === 'off' ? null : readHandoffFacts({ repo: profile.repo, head, ghFn, workflowPath: profile.paths.handoffWorkflow }),
+  };
+}
+
+export const handoffDirFor = (pr, paths = LEGACY_PROFILE.paths) => `${paths.handoffDir}${pr}`;
+
 export function toHandoffPending(handoff, { firstReview = false } = {}) {
   const facts = handoff?.facts;
-  if (handoff?.featureMode !== 'enforce' || !facts?.present || facts.mode !== 'enforce') return [];
+  if (handoff?.featureMode !== 'enforce') return [];
+  if (handoff.scopeMode === 'enforce' && (!facts?.present || !facts.mode)) return ['[HANDOFF_UNVERIFIED] 还没有当前 head 的有效交接检查结果'];
+  if (!facts?.present || (handoff.scopeMode !== 'enforce' && facts.mode !== 'enforce')) return [];
   const reasons = facts.errors.map((e) => `[${e.code}] ${e.message}`);
   if (firstReview && facts.staleFiles.length) reasons.push(`[STALE] 交接最后更新之后又改了 ${facts.staleFiles.length} 个文件,第一次送审前要先更新交接`);
   return reasons;
@@ -147,10 +169,10 @@ function reviewPromptLines(review, scope) {
 }
 
 /** 审查任务书里的交接一节;off、没有交接信息时返回 [](任务书与改动前完全一致)。 */
-export function toHandoffPromptLines({ handoff, prNumber, workdir, scope = null }) {
+export function toHandoffPromptLines({ handoff, prNumber, workdir, scope = null, paths = handoff?.paths }) {
   if (!handoff || handoff.featureMode === 'off' || !HANDOFF_MODES.includes(handoff.featureMode)) return [];
   const facts = handoff.facts ?? NONE;
-  const dir = `${workdir}/docs/pr/${prNumber}`;
+  const dir = `${workdir}/${handoffDirFor(prNumber, paths)}`;
   const structured = handoff.review?.status === 'parsed';
   const status = !facts.present
     ? `本 PR 无交接检查结果${facts.readError ? `(${facts.readError})` : ''};如果 \`${dir}/\` 下有交接文件,照样读,但把它们当作未校验的作者陈述`
@@ -486,8 +508,8 @@ export function toHandoffSnapshot(review) {
  * 从 PR head 的 git 对象读 review.md 并解析。gitFn(args) → {ok, stdout, stderr}(注入;本模块不碰 shell)。
  * 只读固定 head、精确路径、regular blob;超过 256 KiB 整份不采用。diffFiles:本 PR 改动的文件,解析短文件名用。
  */
-export function readHandoffReview({ prNumber, head, gitFn, diffFiles = [] }) {
-  const source = { path: `docs/pr/${prNumber}/review.md`, head, blob: null };
+export function readHandoffReview({ prNumber, head, gitFn, diffFiles = [], paths }) {
+  const source = { path: `${handoffDirFor(prNumber, paths)}/review.md`, head, blob: null };
   const bad = (status, code, message) => ({ version: 1, status, source, changeMap: [], risks: [], files: [], fileStates: {}, warnings: [{ code, id: null, path: null, message }] });
   try {
     const listed = gitFn(['--no-replace-objects', 'ls-tree', '-r', '-z', head]);

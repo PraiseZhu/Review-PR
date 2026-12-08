@@ -1,0 +1,243 @@
+{
+  "maintainerSource": "repo-admins",
+  "titleTypes": [
+    "feat",
+    "fix",
+    "refactor",
+    "perf",
+    "chore",
+    "docs",
+    "test",
+    "revert",
+    "build",
+    "ci"
+  ],
+  "lightTypes": [
+    "chore",
+    "docs",
+    "test",
+    "build",
+    "ci",
+    "revert"
+  ],
+  "batch": {
+    "scanConcurrency": 8
+  },
+  "featureSections": [
+    "改动与效果",
+    "验证",
+    "风险与回滚"
+  ],
+  "bugfixSections": [
+    "改动与效果",
+    "验证",
+    "风险与回滚"
+  ],
+  "redlinePaths": [
+    "^modules/canvas/src/contracts/persist-contract\\.ts$",
+    "^modules/canvas/src/contracts/userExportContract\\.ts$",
+    "^plugin/runtime/canvas/persist/",
+    "^secrets/"
+  ],
+  "serverPaths": [],
+  "ciSensitivePaths": [
+    "\\.github/workflows/",
+    "\\.github/actions/"
+  ],
+  "gateBases": [
+    "integration/*"
+  ],
+  "ciIgnoreContexts": [
+    "review-pr",
+    "review-pr (integration)"
+  ],
+  "ciIgnoreBotChecks": [
+    "Greptile Review"
+  ],
+  "ciIgnoreWorkflows": {
+    "_comment": "不算作者 CI 的 workflow:新审查流程自己的 review-pr.yml,以及切换后退役的旧三席 code-review.yml(其历史结果留在旧 head 上,不能再拦 PR)。names 对 statusCheckRollup 的 workflowName,paths 对 actions/runs 的 path。",
+    "names": [
+      "review-pr"
+    ],
+    "paths": [
+      ".github/workflows/review-pr.yml"
+    ]
+  },
+  "reviewOnlyNotices": "auto",
+  "sensitiveContent": {
+    "allowPaths": [
+      "^modules/canvas/src/cindy/__tests__/"
+    ],
+    "extraHardPatterns": [],
+    "extraSoftPatterns": []
+  },
+  "reviewerApps": [
+    "praisebuild[bot]"
+  ],
+  "selfFixAuthors": [],
+  "protectedPaths": {
+    "_comment": "受保护路径:命中即不自动审查、不自动放行,交人工处理。contact 是作者提醒里点名的人工处理人。",
+    "paths": [
+      ".github/",
+      "CODEOWNERS"
+    ],
+    "contact": {
+      "login": "PraiseZhu",
+      "name": "PraiseZhu",
+      "pronoun": "他"
+    }
+  },
+  "signoffGate": {
+    "label": "awaiting-discussion",
+    "slackRelease": {
+      "_comment": "Slack 讨论串回复「同意放行」视为放行。可信条件同时满足:评论作者在 slackSyncBots 且正文带 slack-inbound 标记;署名 @login 在维护者集合内且不是 PR 作者;回复正文有一整行是 consentLine,且没有否定词。",
+      "enabled": true,
+      "consentLine": "同意放行"
+    },
+    "issueCommentRelease": {
+      "_comment": "维护者直接在确认 issue 下评论「同意放行」视为放行(2026-10-16 维护者确认新规则):评论人在维护者集合内且不是 PR 作者;正文有一整行是 slackRelease.consentLine 且没有否定词;带流程标记或被折叠的评论不算;issue 必须是本 PR 的确认 issue 且不是通知 issue。批一次一直有效。",
+      "enabled": true
+    },
+    "product": {
+      "_comment": "新仓只对命中 UI 路径的非 admin 作者要求维护者确认;缺界面证据仍走原格式检查。",
+      "enabled": true,
+      "trigger": "ui-paths",
+      "requireUiEvidence": "non-admin",
+      "acceptNotApplicable": true,
+      "uiPaths": [
+        "modules/canvas/src/workspace/",
+        "modules/canvas/src/cindy/",
+        "modules/canvas/src/pages/",
+        "modules/canvas/public/",
+        "modules/panel/",
+        "app/",
+        "plugin/"
+      ],
+      "uiExcludePaths": [
+        "modules/canvas/public/changelog.json",
+        "modules/canvas/src/workspace/i18n/locales/",
+        "modules/canvas/src/workspace/lib/writeRetryQueue",
+        "modules/canvas/src/workspace/lib/persist",
+        "modules/canvas/src/workspace/lib/serverPersist",
+        "modules/canvas/src/workspace/store/canvasPersist",
+        "modules/canvas/src/workspace/store/chatPersist",
+        "plugin/runtime/canvas/persist/"
+      ]
+    },
+    "arch": {
+      "corePaths": [
+        "modules/canvas/src/contracts/",
+        "modules/shared/",
+        "plugin/runtime/"
+      ],
+      "coreDiffLines": 150,
+      "refactorDiffLines": 400,
+      "anyTypeDiffLines": 800
+    },
+    "security": {
+      "paths": [
+        "**/.npmrc",
+        ".claude/",
+        ".github/actions/",
+        ".github/workflows/",
+        "modules/canvas/docs/loops/",
+        "**/npm-shrinkwrap.json",
+        "**/package-lock.json",
+        "**/package.json",
+        "**/pnpm-lock.yaml",
+        ".github/mivo-review/",
+        "scripts/ci/",
+        "modules/canvas/tooling/ci/",
+        "plugin/"
+      ],
+      "excludePaths": [],
+      "riskyPatterns": {
+        "hard": [],
+        "soft": [],
+        "allowPaths": []
+      },
+      "dependencyScan": {
+        "enabled": true,
+        "excludePaths": []
+      }
+    },
+    "coldUpdate": {
+      "paths": [],
+      "guardMarker": ""
+    },
+    "rules": {
+      "paths": [
+        "**/AGENTS.md",
+        "docs/team-collaboration.md",
+        "docs/design-system.md",
+        "modules/canvas/docs/development-logging.md",
+        ".github/pull_request_template.md",
+        "modules/canvas/docs/product-rules/",
+        "docs/repository-checks.md"
+      ],
+      "excludePaths": []
+    },
+    "pluginBase": {
+      "paths": [],
+      "excludePaths": []
+    }
+  },
+  "statusLabels": {
+    "enabled": true,
+    "largeDiffLines": 2000,
+    "labels": {}
+  },
+  "threadTriage": {
+    "enabled": false,
+    "extraBots": [
+      "greptile-apps"
+    ]
+  },
+  "postMergeSweep": {
+    "enabled": false,
+    "windowHours": 24
+  },
+  "staleRebase": {
+    "enabled": true,
+    "maxDaysBehind": 3
+  },
+  "botReviewSettle": {
+    "_comment": "Mivo 上 Copilot / Codex 基本不出结果,不设必等机器人。Greptile 与 Cindy 一样只进 quietExtraBots:不回就不等;在当前 head 上发了评论/review 后从最新活动再静默 5 分钟。从 head 的提交、推送、转 Ready 三个时间里最晚的一个起,最多等 15 分钟。不把 Greptile Review check 跑完当成表态。推送时间用该 head 上最早的检查开始时间估,转 Ready 时间在按前两者算已超时时才读一次 REST 事件。作者只合 main、且能用 merge-tree 证明新 head 相对上一已表态 SHA 没有夹带改动时,沿用上一 head 的曾表态,仍按最新 bot 活动重验静默分钟数(#1150);普通追加提交、证明不了或上一表态读不到仍按原规则等。",
+    "enabled": true,
+    "reviewers": [],
+    "quietMinutes": 5,
+    "quietExtraBots": [
+      "greptile-apps"
+    ],
+    "maxWaitMinutes": 15
+  },
+  "securityScan": {
+    "semgrepConfigs": [
+      "p/javascript",
+      "p/nodejs"
+    ],
+    "auditTimeoutMs": 60000,
+    "semgrepTimeoutMs": 180000
+  },
+  "slackSyncBots": [
+    "github-actions[bot]"
+  ],
+  "slackSenderAliases": {},
+  "convergeFuse": {
+    "_comment": "审查熔断(PraiseZhu/Review-PR#209):PR 从上次「继续审」起被服务器审过 maxVersions 个代码版本(按 PR 自身改动指纹去重,同 head 重复审、只合 main 不计)、当前 head 仍未放行时,Mini 停止自动送审并开「审查熔断 · PR #<n>」issue;PR 作者或维护者在 issue 下回一整行 resumeLine 恢复,版本数从 0 重新算。只停审不放行。enabled 不是 true 时关闭。",
+    "enabled": true,
+    "maxVersions": 20,
+    "resumeLine": "继续审",
+    "notify": {
+      "_comment": "熔断时用飞书「Mivo」机器人私聊 PR 作者(PraiseZhu/Review-PR#210)。作者按名册对到公司邮箱再查飞书 open_id,对不上转给 fallbackLogin 并在熔断 issue 下留一行补名册说明。名册仓默认取目标仓所属组织的 <owner>/org(#219),rosterRepos 只写要追加的其他名册仓,可为空。应用密钥只放 Mini 本机钥匙串(security add-generic-password -a <keychainAccount> -s <keychainService> -U -w),不进 git。",
+      "enabled": true,
+      "appId": "cli_a9496e1ca2799bb3",
+      "keychainService": "mivo-feishu-app",
+      "keychainAccount": "mivo-review",
+      "rosterRepos": [],
+      "fallbackLogin": "PraiseZhu"
+    }
+  },
+  "orgMappingRepos": [],
+  "_comment": "Mivo 新仓审查规则；仅适用于 xindong/cindy-mivo-plugin。"
+}

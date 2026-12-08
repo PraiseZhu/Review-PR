@@ -3,7 +3,9 @@
 // tuple = 本仓提交(Mivo 仓库变量 MIVO_REVIEW_SKILL_SHA、Mini ~/mivo-prereview/skill 检出)
 //       + Mivo main 上 review-pr.yml 的 sha256(只比对,不写进任何地方)。
 
-export const WF_PATH = '.github/workflows/review-pr.yml';
+import { LEGACY_PROFILE } from '../lib/repo-profile.mjs';
+
+export const WF_PATH = LEGACY_PROFILE.paths.reviewWorkflow;
 // 三台机器在彼此 ~/.ssh/config 里用同一组别名;换版本只会经 ssh 连 Mini(--on 不是 mini 时)。
 export const HOSTS = { pro: 'Praise-MacBook', mini: 'Praise-Mini', air: 'Praise-MacAir' };
 // Mini 上的换版本互斥锁:普通文件,不是目录,也不叫 lock.json(避免被前置 lockHeld 误认)。
@@ -377,7 +379,7 @@ export function toLatestChecks(rollup) {
 
 // 派发前提:#161 之前由 approve-exec 的 dispatchPrerequisites 一并检查、与 trust 无关的 4 项(PraiseZhu/Review-PR#163)。
 // 每个函数返回问题说明,没有问题返回 null;输入是 null / undefined 表示没读到,同样算问题。
-export const RULES_PATH = 'agent-use/docs/pr-rules.json';
+export const RULES_PATH = LEGACY_PROFILE.paths.repoRules;
 const WORKFLOW_MAX_BYTES = 1024 * 1024;
 
 // review-pr.yml 只能由 workflow_dispatch 触发:任何事件触发器都会让 PR 内容绕过 Mini 前置审查直接启动服务器审查。
@@ -408,16 +410,16 @@ export function toWorkflowRegistrationProblem(api) {
 }
 
 // api 是 GET repos/<repo>/contents/agent-use/docs/pr-rules.json?ref=main 的返回。
-export function toRulesProblem(api) {
-  if (api == null || typeof api !== 'object') return `读不到 main 上的 ${RULES_PATH}`;
-  if (api.type !== 'file' || api.encoding !== 'base64' || typeof api.content !== 'string') return `main 上的 ${RULES_PATH} 不是可读的文件`;
+export function toRulesProblem(api, rulesPath = RULES_PATH) {
+  if (api == null || typeof api !== 'object') return `读不到 main 上的 ${rulesPath}`;
+  if (api.type !== 'file' || api.encoding !== 'base64' || typeof api.content !== 'string') return `main 上的 ${rulesPath} 不是可读的文件`;
   let parsed;
   try {
     parsed = JSON.parse(Buffer.from(api.content, 'base64').toString('utf8'));
   } catch {
-    return `main 上的 ${RULES_PATH} 不是合法 JSON`;
+    return `main 上的 ${rulesPath} 不是合法 JSON`;
   }
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return `main 上的 ${RULES_PATH} 不是 JSON 对象`;
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return `main 上的 ${rulesPath} 不是 JSON 对象`;
   return null;
 }
 
@@ -428,7 +430,7 @@ export function toReviewModeProblem(value) {
   return mode === 'live' ? null : `仓库变量 MIVO_REVIEW_MODE 是 ${JSON.stringify(mode)},不是 live`;
 }
 
-export function toDispatchProblems({ workflowText, registration, rules, mode }) {
-  return [toDispatchOnlyProblem(workflowText), toWorkflowRegistrationProblem(registration), toRulesProblem(rules), toReviewModeProblem(mode)]
+export function toDispatchProblems({ workflowText, registration, rules, mode, rulesPath }) {
+  return [toDispatchOnlyProblem(workflowText), toWorkflowRegistrationProblem(registration), toRulesProblem(rules, rulesPath), toReviewModeProblem(mode)]
     .filter(Boolean);
 }
