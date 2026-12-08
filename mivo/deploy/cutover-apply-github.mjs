@@ -281,9 +281,8 @@ export function toGitHubPlan(manifest, state) {
     steps.push(toStep('环境部署分支', envName, policy, null, api('DELETE', policyRoot + '/' + id), api('POST', policyRoot, policy)));
   }
   addSecret(envSecret, state.environmentSecrets, envName);
-  if (manifest.rulesMode === 'merge') {
-    for (const name of ['MIVO_CHANGELOG_PAT', 'MIVO_CHANGELOG_LLM_KEY']) addSecret(name, state.environmentSecrets, envName);
-  }
+  // 新仓合并致谢读组织名录改用 PraiseBuild App 当场签的只读令牌（新仓 #26，用户 2026-12-08 定），不再注入个人令牌。
+  if (manifest.rulesMode === 'merge') addSecret('MIVO_CHANGELOG_LLM_KEY', state.environmentSecrets, envName);
 
   for (const oldLabel of state.oldLabels) {
     const desired = labelBody(oldLabel);

@@ -108,10 +108,18 @@ test('SC3: repeated GitHub stage preserves live mode and produces no writes', ()
   state.environment = { deployment_branch_policy: { protected_branches: false, custom_branch_policies: true } };
   state.branchPolicies = [{ id: 1, name: 'main', type: 'branch' }];
   state.secrets = ['LITELLM_CREDENTIALS_JSON', 'PRAISEBUILD_PRIVATE_KEY', 'PRAISEREVIEW_PRIVATE_KEY'].map((name) => ({ name }));
-  state.environmentSecrets = ['MIVO_SLACK_BOT_TOKEN', 'MIVO_CHANGELOG_PAT', 'MIVO_CHANGELOG_LLM_KEY'].map((name) => ({ name }));
+  state.environmentSecrets = ['MIVO_SLACK_BOT_TOKEN', 'MIVO_CHANGELOG_LLM_KEY'].map((name) => ({ name }));
   state.issues = [{ number: 50, state: 'open', body: '<!-- mivo-review-cutover:watchdog -->' }];
   const merged = { head, merged: true };
   assert.ok(toMergeGitHubPlan(manifest, state, { skillSha, reviewPr: merged, slackPr: merged }).every(({ skip }) => skip));
+});
+
+test('SC3: slack-inbound only gets the Slack bot token and the LLM key, no personal roster token', () => {
+  const prs = { skillSha, reviewPr: { head }, slackPr: { head } };
+  const envSecrets = toMergeGitHubPlan(manifest, fixture(), prs)
+    .filter(({ action, target }) => action === 'secret' && target.startsWith('slack-inbound/'));
+  assert.deepEqual(envSecrets.map(({ target }) => target), ['slack-inbound/MIVO_SLACK_BOT_TOKEN', 'slack-inbound/MIVO_CHANGELOG_LLM_KEY']);
+  assert.deepEqual(envSecrets.map(({ operation }) => operation.source ?? operation.secret), ['SLACK_MIVO_BOT_TOKEN', 'MIVO_CHANGELOG_LLM_KEY']);
 });
 
 test('SC4/SC12: read only, rejects unsafe PR and missing profile', () => {
