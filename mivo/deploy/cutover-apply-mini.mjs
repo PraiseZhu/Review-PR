@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { localPath } from './cutover-apply.mjs';
 import { toJsonEditor } from './cutover-apply-json.mjs';
-import { request } from './cutover-apply-github.mjs';
+import { readInstallationId } from './cutover-app-installation.mjs';
 import { toCanonicalJson, toStep } from './cutover-lib.mjs';
 import { MINI_CONFIG_REL, SKILL_ROOT } from '../lib/common.mjs';
 
@@ -64,10 +64,7 @@ function toInstallationId(home, config, newRepo, label) {
     throw new Error(label + ' 无法以本 App 的凭据签名，未读取其他 App 的 installationId');
   }
   try {
-    const installation = request({ method: 'GET', endpoint: 'repos/' + newRepo + '/installation' },
-      { env: { ...process.env, GH_TOKEN: jwt } });
-    if (!Number.isSafeInteger(installation?.id) || installation.id < 1) throw new Error('返回的 id 无效');
-    return installation.id;
+    return readInstallationId({ jwt, repo: newRepo });
   } catch (error) {
     throw new Error(label + ' App installationId 查不到：' + error.message);
   }

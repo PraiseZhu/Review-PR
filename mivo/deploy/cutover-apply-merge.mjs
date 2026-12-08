@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { MINI_CONFIG_REL } from '../lib/common.mjs';
 import { localPath, runMergeCutover } from './cutover-apply.mjs';
 import { checkSecrets, checkTeamRules, executeMergeGitHub, fromList, mergeApprovals, mergeChecks, readCutoverPr, readGitHubState, readReviewSkillSha, readyLabel, request,
@@ -23,25 +24,19 @@ function checkAdmins(manifest) {
   if (missing.length) throw new Error('新仓 admin 尚未齐全：' + missing.join('、'));
 }
 
-function getInstallation(repo, name) {
+const installationCli = fileURLToPath(new URL('./cutover-app-installation.mjs', import.meta.url));
+
+export function getInstallation(repo, name) {
   const key = name === 'PraiseBuild' ? 'GITHUB_PRAISEBUILD_APP_KEY' : 'GITHUB_PRAISE_MERGE_APP_KEY';
   const appId = name === 'PraiseBuild' ? '5356284' : '5642127';
-  const code = [
-    'const { createSign } = require("node:crypto"), { spawnSync } = require("node:child_process");',
-    'const [key, iss, repo] = process.argv.slice(1);',
-    'const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");',
-    'const iat = Math.floor(Date.now() / 1000) - 60;',
-    'const payload = encode({ alg: "RS256", typ: "JWT" }) + "." + encode({ iat, exp: iat + 540, iss });',
-    'const jwt = payload + "." + createSign("RSA-SHA256").update(payload).sign(process.env[key], "base64url");',
-    'const { [key]: ignored, ...env } = process.env;',
-    'const result = spawnSync("gh", ["api", "--method", "GET", "repos/" + repo + "/installation", "--jq", ".id"],',
-    '  { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...env, GH_TOKEN: jwt }, timeout: 15000 });',
-    'if (result.status !== 0) process.exit(1); process.stdout.write(result.stdout);',
-  ].join('\n');
-  const result = spawnSync('agent-secret', ['run', key, '--', process.execPath, '-e', code, key, appId, repo],
+  const result = spawnSync('agent-secret', ['run', key, '--', process.execPath, installationCli, key, appId, repo],
     { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 25_000 });
-  const id = Number(result.stdout?.trim());
-  if (result.status !== 0 || !Number.isSafeInteger(id) || id < 1) throw new Error(name + ' 在新仓的安装未核实；请管理员确认已安装且凭据可用');
+  const out = String(result.stdout ?? '').trim();
+  const id = Number(out);
+  if (result.status !== 0 || !Number.isSafeInteger(id) || id < 1) {
+    const reason = /^error: [^\n]{1,80}$/.test(out) ? '（' + out.slice(7) + '）' : '';
+    throw new Error(name + ' 在新仓的安装未核实' + reason + '；请管理员确认已安装且凭据可用');
+  }
   return id;
 }
 

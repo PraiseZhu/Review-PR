@@ -43,26 +43,34 @@ const qaOriginal = [
   '',
 ].join('\n');
 
+// 查 App 安装只走 curl：GitHub 只认 `Authorization: Bearer <JWT>`，其它写法（如 gh 的 GH_TOKEN 发出的 `token`）回 401。
+function fakeCurl() {
+  const fs = require('node:fs');
+  const { createVerify } = require('node:crypto');
+  const args = process.argv.slice(2);
+  const format = args[args.indexOf('-w') + 1];
+  const reply = (code, body) => process.stdout.write(JSON.stringify(body) + format.replace('%{http_code}', code));
+  if (args.join(' ').includes('eyJ') || args[args.indexOf('-K') + 1] !== '-') process.exit(7);
+  const lines = fs.readFileSync(0, 'utf8').split('\n');
+  const value = (line) => JSON.parse(line.slice(line.indexOf('=') + 1).trim());
+  const url = value(lines.find((line) => line.startsWith('url')));
+  const auth = lines.filter((line) => line.startsWith('header')).map(value).find((header) => header.startsWith('Authorization: '));
+  if (url !== 'https://api.github.com/repos/owner/new/installation') process.exit(8);
+  if (!auth?.startsWith('Authorization: Bearer ')) return reply(401, { message: 'A JSON web token could not be decoded' });
+  const [header, payload, signature] = auth.slice('Authorization: Bearer '.length).split('.');
+  const { iss } = JSON.parse(Buffer.from(payload, 'base64url'));
+  const keys = JSON.parse(fs.readFileSync(process.env.CUTOVER_TEST_KEYS, 'utf8'));
+  if (!keys[iss] || !createVerify('RSA-SHA256').update(header + '.' + payload).verify(keys[iss], signature, 'base64url')) process.exit(8);
+  fs.appendFileSync(process.env.CUTOVER_TEST_READS, iss + '\n');
+  if (iss === process.env.CUTOVER_TEST_FAIL_APP) return reply(404, { message: 'Not Found' });
+  reply(200, { id: 10000 + Number(iss) });
+}
+
 function fakeGh() {
   const [command, flag, method, address] = process.argv.slice(2);
   if (command !== 'api' || flag !== '--method' || method !== 'GET') process.exit(9);
   const endpoint = address.split('?')[0];
   const relative = endpoint.split('/').slice(3).join('/');
-  if (relative === 'installation') {
-    const fs = require('node:fs');
-    const { createVerify } = require('node:crypto');
-    const [header, payload, signature] = process.env.GH_TOKEN.split('.');
-    const { iss } = JSON.parse(Buffer.from(payload, 'base64url'));
-    const keys = JSON.parse(fs.readFileSync(process.env.CUTOVER_TEST_KEYS, 'utf8'));
-    if (!keys[iss] || !createVerify('RSA-SHA256').update(header + '.' + payload).verify(keys[iss], signature, 'base64url')) process.exit(8);
-    fs.appendFileSync(process.env.CUTOVER_TEST_READS, iss + '\n');
-    if (iss === process.env.CUTOVER_TEST_FAIL_APP) {
-      console.error('gh: App not installed (HTTP 404)');
-      process.exit(1);
-    }
-    console.log(JSON.stringify({ id: 10000 + Number(iss) }));
-    return;
-  }
   let res;
   if (relative === '') res = { full_name: 'owner/new', private: true, default_branch: 'main', archived: false };
   if (relative === 'actions/variables') res = { variables: [
@@ -112,6 +120,7 @@ function fixture(t, { kind = 'fresh' } = {}) {
   fs.mkdirSync(bin);
   const gh = bin + '/gh';
   fs.writeFileSync(gh, '#!' + process.execPath + '\n(' + fakeGh.toString() + ')();\n', { mode: 0o755 });
+  fs.writeFileSync(bin + '/curl', '#!' + process.execPath + '\n(' + fakeCurl.toString() + ')();\n', { mode: 0o755 });
   const installer = rootDir + '/installer.sh';
   const installerCode = rootDir + '/installer.cjs';
   fs.writeFileSync(installerCode, '(' + fakeInstaller.toString() + ')();\n');
