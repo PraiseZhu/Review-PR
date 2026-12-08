@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { isReviewVariable, REQUIRED_SECRETS, toCanonicalJson, toStep } from './cutover-lib.mjs';
+import { loadRepoProfile, ownsLabel } from '../lib/repo-profile.mjs';
 
 const envName = 'slack-inbound';
 const envSecret = 'MIVO_SLACK_BOT_TOKEN';
@@ -37,9 +38,9 @@ export function request(operation, { pages = false, env } = {}) {
 
 const setSecretCode = [
   "const { spawnSync } = require('node:child_process');",
-  "const [name, repo, environment] = process.argv.slice(1);",
-  "const value = process.env[name]; if (!value) process.exit(2);",
-  "const { [name]: ignored, ...env } = process.env;",
+  "const [name, repo, environment, source] = process.argv.slice(1);",
+  "const value = process.env[source]; if (!value) process.exit(2);",
+  "const { [source]: ignored, ...env } = process.env;",
   "const args = ['secret', 'set', name, '-R', repo];",
   "if (environment) args.push('--env', environment);",
   "const result = spawnSync('gh', args, { env, input: value, stdio: ['pipe', 'ignore', 'ignore'], timeout: 120000 });",
@@ -56,12 +57,37 @@ export function executeGitHub(operation, manifest) {
     return;
   }
   const result = spawnSync('agent-secret',
-    ['run', args[0], '--', process.execPath, '-e', setSecretCode, ...args],
+    ['run', operation.source ?? args[0], '--', process.execPath, '-e', setSecretCode, ...args, operation.source ?? args[0]],
     { stdio: 'ignore', timeout: 120_000 });
   if (result.status !== 0) throw new Error('agent-secret / gh secret set 失败（' + (result.error?.code ?? '退出 ' + result.status) + '，输出已隐藏）');
 }
 
+const allowedWorkflow = /^(merge-thanks(?:-stage)?|slack-issue-inbound|review-pr|review-model-check|review-watchdog)\.yml$/;
+
 export function undoGitHub(operation, manifest) {
+  if (operation?.type === 'merged-pr') {
+    console.log('不会自动回退已合入的 PR；在独立 checkout 同步最新 main 后：git revert ' + operation.sha +
+      '；再向 ' + manifest.newRepo + ' 提回退 PR（原 PR #' + operation.pr + '）');
+    return;
+  }
+  if (operation?.type === 'runner-handoff') {
+    console.log('runner 手工交接评论保留：新仓 #' + manifest.server.issue + '；请通知管理员停止后续操作。');
+    return;
+  }
+  if (manifest.rulesMode === 'merge') {
+    const oldRoot = 'repos/' + manifest.oldRepo + '/';
+    const newRoot = 'repos/' + manifest.newRepo + '/';
+    const endpoint = operation?.endpoint ?? '';
+    const oldPath = endpoint.startsWith(oldRoot) ? endpoint.slice(oldRoot.length) : '';
+    const newPath = endpoint.startsWith(newRoot) ? endpoint.slice(newRoot.length) : '';
+    const workflow = /^actions\/workflows\/(merge-thanks(?:-stage)?|slack-issue-inbound|review-pr|review-model-check|review-watchdog)\.yml\/(enable|disable)$/;
+    if ((operation.method === 'PUT' && (workflow.test(oldPath) || workflow.test(newPath))) ||
+        (oldPath === 'actions/variables/MIVO_SLACK_INBOUND_ENABLED' && ['PATCH', 'DELETE'].includes(operation.method)) ||
+        (operation.method === 'PATCH' && /^issues\/\d+$/.test(newPath) && operation.body?.state === 'closed')) {
+      request(operation);
+      return;
+    }
+  }
   const root = 'repos/' + manifest.newRepo + '/';
   const relative = operation?.endpoint?.startsWith(root) ? operation.endpoint.slice(root.length) : '';
   if (!['PUT', 'PATCH', 'DELETE', 'POST'].includes(operation?.method) ||
@@ -70,11 +96,17 @@ export function undoGitHub(operation, manifest) {
           /^(actions|environments\/slack-inbound)\/secrets\/[A-Z0-9_]+$/.test(relative)))) {
     throw new Error('回滚目标不在新仓换仓范围内');
   }
+  if (manifest.rulesMode === 'merge' && relative.startsWith('rulesets/')) {
+    if (operation.method !== 'DELETE' || !same(operation.expectedRule, mergeChecks) ||
+        !same(comparableRuleSet(ruleBody(request(api('GET', operation.endpoint)))), operation.expectedRule)) {
+      throw new Error('目标不是本轮新增且未变化的 A 规则集（mivo-merge-checks），不删除');
+    }
+  }
   request(operation);
 }
 
-const fromList = (endpoint, key) => {
-  const result = request(api('GET', endpoint + (endpoint.includes('?') ? '&' : '?') + 'per_page=100'), { pages: true });
+export const fromList = (endpoint, key, read = request) => {
+  const result = read(api('GET', endpoint + (endpoint.includes('?') ? '&' : '?') + 'per_page=100'), { pages: true });
   if (!Array.isArray(result) || result.some((page) => !Array.isArray(key ? page[key] : page))) {
     throw new Error('列表结构不符：' + endpoint);
   }
@@ -101,8 +133,18 @@ export function readGitHubState(manifest) {
     if (summary.source_type !== 'Repository') return summary;
     return { ...summary, body: ruleBody(request(api('GET', base + '/rulesets/' + summary.id))) };
   });
-  const oldRules = readRules(source);
-  const newRules = readRules(destination);
+  const merge = manifest.rulesMode === 'merge';
+  if (merge && newRepo.permissions?.admin !== true) throw new Error('换仓必须用新仓管理员身份');
+  if (merge && manifest.rehearsal) {
+    const oldRepo = request(api('GET', source));
+    const viewer = request(api('GET', 'user'))?.login;
+    if (!viewer || [oldRepo, newRepo].some((repo) => repo.private !== true || repo.owner?.type !== 'User' ||
+        repo.owner?.login?.toLowerCase() !== viewer.toLowerCase())) throw new Error('演练的新旧仓都必须是当前用户的个人私有仓');
+  }
+  const oldRules = merge ? [] : readRules(source);
+  const newRules = merge ? fromList(destination + '/rulesets?includes_parents=true').map((summary) =>
+    summary.source_type === 'Repository' && summary.name === mergeChecks.name
+      ? { ...summary, body: ruleBody(request(api('GET', destination + '/rulesets/' + summary.id))) } : summary) : readRules(destination);
   const environments = fromList(destination + '/environments', 'environments');
   const environment = environments.some(({ name }) => name === envName)
     ? request(api('GET', destination + '/environments/' + envName)) : null;
@@ -117,16 +159,26 @@ export function readGitHubState(manifest) {
     environmentSecrets: environment ? fromList(environmentRoot + '/secrets', 'secrets') : [],
     branchPolicies: environment?.deployment_branch_policy?.custom_branch_policies
       ? fromList(environmentRoot + '/deployment-branch-policies', 'branch_policies') : [],
+    ...(merge ? {
+      oldWorkflows: fromList(source + '/actions/workflows', 'workflows'),
+      newWorkflows: fromList(destination + '/actions/workflows', 'workflows'),
+      issues: fromList(destination + '/issues?state=all', null).filter(({ title }) => title === watchdogTitle),
+      orgSecrets: fromList(destination + '/actions/organization-secrets', 'secrets'),
+    } : {}),
   };
 }
 
 const labelBody = ({ name, color, description }) => ({ name, color, description: description ?? '' });
+// GitHub 读回 pull_request 规则时会补上这几项默认值（2026-12-08 实查 xindong/mivo-canvas-plugin 的 main-squash-only），
+// 建规则时不传；只在等于默认值时去掉再比较，非默认值照常算不同。
+const pullRequestDefaults = { dismissal_restriction: { enabled: false, allowed_actors: [] }, required_reviewers: [],
+  require_extra_approval_for_unattributed_changes: false };
 const comparableRuleSet = (body) => ({
   ...body,
   rules: body.rules.map((rule) => {
-    const restriction = rule.parameters?.dismissal_restriction;
-    if (rule.type !== 'pull_request' || !same(restriction, { enabled: false, allowed_actors: [] })) return rule;
-    const { dismissal_restriction: ignored, ...parameters } = rule.parameters;
+    if (rule.type !== 'pull_request' || !rule.parameters) return rule;
+    const parameters = Object.fromEntries(Object.entries(rule.parameters)
+      .filter(([key, value]) => !Object.hasOwn(pullRequestDefaults, key) || !same(value, pullRequestDefaults[key])));
     return { ...rule, parameters };
   }),
 });
@@ -177,8 +229,10 @@ export function toGitHubPlan(manifest, state) {
   variables.set('MIVO_REVIEW_MODE', 'dry-run');
   variables.set('MIVO_REVIEW_RUNNER_LABEL', runnerLabel);
   if (kind === 'fresh') {
-    variables.delete('MIVO_REVIEW_WATCHDOG_ISSUE');
-    steps.push(toStep('变量', 'MIVO_REVIEW_WATCHDOG_ISSUE', null, null, null, null, 'fresh：不抄旧 issue，人工设置新 issue'));
+    if (manifest.rulesMode !== 'merge') {
+      variables.delete('MIVO_REVIEW_WATCHDOG_ISSUE');
+      steps.push(toStep('变量', 'MIVO_REVIEW_WATCHDOG_ISSUE', null, null, null, null, 'fresh：不抄旧 issue，人工设置新 issue'));
+    }
   }
   const existing = new Map(state.newVariables.map(({ name, value }) => [name, value]));
   const variableRoot = root + '/actions/variables';
@@ -199,7 +253,8 @@ export function toGitHubPlan(manifest, state) {
     }
     const endpoint = root + (environment ? '/environments/' + environment : '/actions') + '/secrets/' + name;
     steps.push(toStep('secret', target, '未设置', rehearsal ? '演练占位' : '从 agent-secret 注入',
-      { secret: name, environment }, { method: 'DELETE', endpoint, secretCreated: true }));
+      { secret: name, environment, ...(manifest.rulesMode === 'merge' && name === envSecret ? { source: 'SLACK_MIVO_BOT_TOKEN' } : {}) },
+      { method: 'DELETE', endpoint, secretCreated: true }));
   };
   for (const name of REQUIRED_SECRETS) addSecret(name, state.secrets);
 
@@ -226,6 +281,9 @@ export function toGitHubPlan(manifest, state) {
     steps.push(toStep('环境部署分支', envName, policy, null, api('DELETE', policyRoot + '/' + id), api('POST', policyRoot, policy)));
   }
   addSecret(envSecret, state.environmentSecrets, envName);
+  if (manifest.rulesMode === 'merge') {
+    for (const name of ['MIVO_CHANGELOG_PAT', 'MIVO_CHANGELOG_LLM_KEY']) addSecret(name, state.environmentSecrets, envName);
+  }
 
   for (const oldLabel of state.oldLabels) {
     const desired = labelBody(oldLabel);
@@ -243,4 +301,209 @@ export function toGitHubPlan(manifest, state) {
       current ? api('PATCH', endpoint, { ...before, new_name: before.name }) : api('DELETE', endpoint)));
   }
   return [...steps, ...rules];
+}
+
+export const REVIEW_SKILL_REPO = 'PraiseZhu/Review-PR';
+const watchdogTitle = 'Mivo 审查机看门狗状态';
+const watchdogMarker = '<!-- mivo-review-cutover:watchdog -->';
+const auditFiles = ['review-pr.yml', 'review-model-check.yml', 'review-watchdog.yml'];
+const slackFiles = ['merge-thanks.yml', 'slack-issue-inbound.yml'];
+const shaPattern = /^[0-9a-f]{40}$/;
+
+const onMain = { target: 'branch', enforcement: 'active', conditions: { ref_name: { include: ['~DEFAULT_BRANCH'], exclude: [] } } };
+const pullRequestRule = (parameters) => ({ type: 'pull_request', parameters: {
+  allowed_merge_methods: ['squash'], dismiss_stale_reviews_on_push: false, require_code_owner_review: false,
+  require_last_push_approval: false, required_approving_review_count: 0, required_review_thread_resolution: false, ...parameters,
+} });
+export const mergeChecks = { ...onMain, name: 'mivo-merge-checks', bypass_actors: [], rules: [
+  { type: 'required_status_checks', parameters: { strict_required_status_checks_policy: true, do_not_enforce_on_create: false,
+    required_status_checks: ['mivo-policy', 'mivo-verify', 'review-pr'].map((context) => ({ context, integration_id: 15368 })) } },
+  pullRequestRule({}), { type: 'deletion' }, { type: 'non_fast_forward' },
+] };
+// 用户 2026-12-08 定：只建 A（三项检查过了协作者就能合，不要人工批准），不建批准规则集 B。
+export const readyLabel = 'mivo-review:merge-ready';
+
+export function checkTeamRules(state) {
+  if (state.newRules.some(({ name, enforcement }) => name === 'mivo-team-boundaries' && enforcement === 'active')) {
+    throw new Error('新仓 mivo-team-boundaries 已启用；可能加人工批准，和用户定的「三项检查过了就能合」不符，先请用户处理，工具不改不删');
+  }
+}
+
+export function readReviewSkillSha(manifest, read = request) {
+  const root = 'repos/' + REVIEW_SKILL_REPO;
+  const sha = read(api('GET', root + '/commits/main'))?.sha;
+  if (!shaPattern.test(sha ?? '')) throw new Error('Review-PR main 没有可用的 SHA');
+  const repo = manifest.rehearsal ? 'xindong/cindy-mivo-plugin' : manifest.newRepo;
+  const profile = 'review-pr/config/repos/' + repo.replace('/', '__') + '/profile.json';
+  let blob;
+  try {
+    blob = read(api('GET', root + '/contents/' + profile + '?ref=' + sha));
+    if (blob?.type !== 'file') throw new Error('缺少档案');
+  } catch {
+    throw new Error('Review-PR main ' + sha + ' 未含新仓档案：' + profile);
+  }
+  if (!manifest.rehearsal) {
+    const configured = JSON.parse(Buffer.from(blob.content, 'base64').toString('utf8'));
+    if (configured.mergeReadyLabel !== readyLabel || configured.externalLabels?.includes(readyLabel)) {
+      throw new Error('Review-PR main 尚未配置审查机接单标签 ' + readyLabel + '；等待 #264 更新合入');
+    }
+  }
+  return sha;
+}
+
+export function readCutoverPr(manifest, number, { read = request, readinessOnly = false } = {}) {
+  const root = 'repos/' + manifest.newRepo;
+  const endpoint = root + '/pulls/' + number;
+  const stop = (reason) => { throw new Error(manifest.newRepo + '#' + number + '：' + reason); };
+  let pr;
+  try { pr = read(api('GET', endpoint)); } catch (error) { stop('无法核对 PR（' + error.message + '）'); }
+  const head = pr?.head?.sha;
+  if (pr?.base?.ref !== manifest.defaultBranch || pr?.base?.repo?.full_name?.toLowerCase() !== manifest.newRepo.toLowerCase() ||
+      !shaPattern.test(head ?? '')) stop('目标分支、仓库或 head 不符');
+  if (pr.merged) {
+    if (!shaPattern.test(pr.merge_commit_sha ?? '')) stop('已合入但找不到合并 SHA');
+  }
+  if (!pr.merged && (pr.state !== 'open' || pr.mergeable !== true || (!readinessOnly && (pr.draft || pr.mergeable_state !== 'clean')))) {
+    stop('尚不可合并（' + (pr.draft ? 'Draft；作者须转 Ready' : pr.mergeable_state ?? pr.state) + '），不绕过分支保护');
+  }
+  const commit = root + '/commits/' + head;
+  const checks = fromList(commit + '/check-runs?filter=latest', 'check_runs', read);
+  const statuses = new Map();
+  for (const status of fromList(commit + '/statuses', null, read)) if (!statuses.has(status.context)) statuses.set(status.context, status);
+  if (!checks.length || checks.some(({ status, conclusion }) => status !== 'completed' || !['success', 'neutral', 'skipped'].includes(conclusion)) ||
+      [...statuses.values()].some(({ state }) => state !== 'success')) stop('当前 head 的检查未全绿');
+  if (!manifest.rehearsal && (!checks.some(({ name, conclusion, app }) => name === 'mivo-verify' && conclusion === 'success' && app?.id === 15368) ||
+      statuses.get('mivo-policy')?.creator?.login !== 'github-actions[bot]')) {
+    stop('缺当前 head 的官方 mivo-policy 或 mivo-verify');
+  }
+  if (number === manifest.reviewPr && (!readinessOnly || manifest.migrationStart)) {
+    if (!manifest.migrationStart || Date.parse(manifest.migrationStart) > Date.now()) stop('须填写已到达的迁移开始时间（UTC）');
+    const config = read(api('GET', root + '/contents/.github/mivo-review/pr-rules.json?ref=' + (pr.merged ? pr.merge_commit_sha : head)));
+    let cutoff;
+    try { cutoff = JSON.parse(Buffer.from(config.content, 'base64').toString('utf8')).handoff?.enforceFrom; } catch { /* fail closed */ }
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(cutoff ?? '') ||
+        !(Date.parse(cutoff) >= Date.parse(manifest.migrationStart))) stop('交接 enforceFrom 早于迁移开始时间，或不是 UTC 时间');
+  }
+  return { head, merged: Boolean(pr.merged), ...(pr.merged ? { sha: pr.merge_commit_sha } : {}) };
+}
+
+function workflowStep(root, existing, file, enabled, { fresh = false } = {}) {
+  if (!allowedWorkflow.test(file)) throw new Error('非迁移工作流');
+  const current = existing.find(({ path }) => path === '.github/workflows/' + file)?.state;
+  if (!current && !fresh || current && !['active', 'disabled_manually'].includes(current)) {
+    throw new Error(root + ' 的 ' + file + ' 工作流状态不能安全切换：' + (current ?? '不存在'));
+  }
+  const desired = enabled ? 'active' : 'disabled_manually';
+  const endpoint = root + '/actions/workflows/' + file;
+  return toStep('工作流', root + '/' + file, current ?? null, desired, current === desired ? null : api('PUT', endpoint + (enabled ? '/enable' : '/disable')),
+    api('PUT', endpoint + (current === 'active' ? '/enable' : '/disable')));
+}
+
+function variableStep(root, vars, name, value) {
+  const before = vars.find((entry) => entry.name === name)?.value;
+  const collection = root + '/actions/variables';
+  const endpoint = collection + '/' + name;
+  return toStep('变量', root + '/' + name, before ?? null, value, before === value ? null : before === undefined
+    ? api('POST', collection, { name, value }) : api('PATCH', endpoint, { value }), before === undefined
+    ? api('DELETE', endpoint) : api('PATCH', endpoint, { value: before }));
+}
+
+export function toReviewShutdown(manifest, state) {
+  return auditFiles.map((file) => workflowStep('repos/' + manifest.oldRepo, state.oldWorkflows, file, false));
+}
+
+export function toMergeGitHubPlan(manifest, state, { skillSha, reviewPr, slackPr }) {
+  const oldRoot = 'repos/' + manifest.oldRepo;
+  const newRoot = 'repos/' + manifest.newRepo;
+  if (!shaPattern.test(skillSha ?? '')) throw new Error('缺已核对的新仓 skill SHA');
+  const profile = loadRepoProfile('xindong/cindy-mivo-plugin');
+  checkTeamRules(state);
+  if (!manifest.rehearsal && !manifest.mergeRules) throw new Error('缺用户核准的 A 规则清单（mergeRules）');
+  const rules = manifest.mergeRules ?? [mergeChecks];
+  if (!same(rules, [mergeChecks])) throw new Error('规则清单和本次约定（只建 A）不一致，不执行');
+  const ruleSteps = rules.map((rule) => {
+    const entries = state.newRules.filter(({ name }) => name === rule.name);
+    if (entries.length > 1 || entries.length && (!entries[0].body || !same(comparableRuleSet(entries[0].body), rule))) {
+      throw new Error('新仓的 ' + rule.name + ' 同名但内容不符，不修改任何设置');
+    }
+    return toStep('规则集', rule.name, entries[0]?.body ?? null, rule,
+      entries.length ? null : api('POST', newRoot + '/rulesets', rule),
+      { method: 'DELETE', endpoint: newRoot + '/rulesets', responseId: 'id', expectedRule: rule });
+  });
+  const mergeStep = (pr, number) => toStep('合入 PR', manifest.newRepo + '#' + number, pr.head, 'squash',
+    pr.merged ? null : { type: 'merge-pr', pr: number, head: pr.head }, null, pr.merged ? '已合入' : undefined);
+  const channel = state.oldVariables.find(({ name }) => name === 'MIVO_SLACK_CHANNEL_ID')?.value;
+  if (!channel) throw new Error('旧仓缺 MIVO_SLACK_CHANNEL_ID');
+  const defaults = ['MIVO_REVIEW_WATCHDOG_ISSUE', 'MIVO_REVIEW_SKILL_SHA', 'MIVO_REVIEW_MODE', 'MIVO_SLACK_CHANNEL_ID'];
+  const complete = reviewPr.merged && slackPr.merged && ruleSteps.every(({ skip }) => skip) &&
+    state.newVariables.some(({ name, value }) => name === 'MIVO_REVIEW_MODE' && value === 'live');
+  const base = toGitHubPlan(manifest, { ...state, oldRules: [],
+    oldVariables: state.oldVariables.filter(({ name }) => !defaults.includes(name)),
+    oldLabels: [...state.oldLabels.filter(({ name }) => name.toLowerCase() !== readyLabel),
+      { name: readyLabel, color: '1d76db', description: '审查机已确认当前提交可交合并伙伴' }].filter(({ name }) => ownsLabel(profile, name.toLowerCase()) &&
+      !state.newLabels.some((label) => label.name.toLowerCase() === name.toLowerCase())),
+  }).filter(({ target }) => target !== 'MIVO_REVIEW_MODE');
+  const issues = state.issues.filter(({ state, body }) => state === 'open' && body?.includes(watchdogMarker));
+  if (issues.length > 1 || issues.some(({ number, pull_request }) => !Number.isSafeInteger(number) || pull_request)) throw new Error('看门狗 issue 无法唯一核对');
+  const watchdog = issues[0];
+  const currentWatchdog = state.newVariables.find(({ name }) => name === 'MIVO_REVIEW_WATCHDOG_ISSUE')?.value;
+  if (currentWatchdog && String(watchdog?.number) !== currentWatchdog) throw new Error('新仓看门狗变量已经指向非本次迁移创建的 issue');
+  const watchdogSteps = watchdog ? [variableStep(newRoot, state.newVariables, 'MIVO_REVIEW_WATCHDOG_ISSUE', String(watchdog.number))] : [
+    toStep('看门狗 issue', watchdogTitle, null, '开启', api('POST', newRoot + '/issues', { title: watchdogTitle, body: watchdogMarker }),
+      { ...api('PATCH', newRoot + '/issues', { state: 'closed' }), responseId: 'number' }),
+    variableStep(newRoot, state.newVariables, 'MIVO_REVIEW_WATCHDOG_ISSUE', '<本次新建 issue>'),
+  ];
+  const shutOldSlack = [...slackFiles, 'merge-thanks-stage.yml'].map((file) => workflowStep(oldRoot, state.oldWorkflows, file, false));
+  const startNewSlack = slackFiles.map((file) => workflowStep(newRoot, state.newWorkflows, file, true, { fresh: !slackPr.merged }));
+  const guard = variableStep(newRoot, state.newVariables, 'MIVO_SLACK_INBOUND_ENABLED', 'false');
+  const transitionNewSlack = !slackPr.merged || shutOldSlack.some(({ skip }) => !skip) ||
+    state.oldVariables.find(({ name }) => name === 'MIVO_SLACK_INBOUND_ENABLED')?.value !== 'false';
+  const activateSlack = variableStep(newRoot,
+    transitionNewSlack ? [{ name: 'MIVO_SLACK_INBOUND_ENABLED', value: 'false' }] : state.newVariables,
+    'MIVO_SLACK_INBOUND_ENABLED', 'true');
+  return [mergeStep(reviewPr, manifest.reviewPr),
+    variableStep(newRoot, state.newVariables, 'MIVO_REVIEW_MODE', complete ? 'live' : 'dry-run'),
+    variableStep(newRoot, state.newVariables, 'MIVO_REVIEW_SKILL_SHA', skillSha),
+    ...base, ...watchdogSteps,
+    variableStep(newRoot, state.newVariables, 'MIVO_SLACK_CHANNEL_ID', channel),
+    ...(transitionNewSlack ? [guard] : []),
+    variableStep(oldRoot, state.oldVariables, 'MIVO_SLACK_INBOUND_ENABLED', 'false'), ...shutOldSlack,
+    mergeStep(slackPr, manifest.slackPr), ...startNewSlack,
+    activateSlack,
+    ...ruleSteps];
+}
+
+export function checkSecrets(steps, manifest) {
+  if (manifest.rehearsal) return;
+  const missing = [];
+  for (const { operation } of steps) {
+    if (!operation?.secret) continue;
+    const name = operation.source ?? operation.secret;
+    const result = spawnSync('agent-secret', ['run', name, '--', process.execPath, '-e',
+      'process.exit(process.env[process.argv[1]] ? 0 : 1)', name], { stdio: 'ignore', timeout: 10_000 });
+    if (result.status !== 0) missing.push(name);
+  }
+  if (missing.length) throw new Error('密钥目录缺可用条目（由管理员处理）：' + missing.join('、'));
+}
+
+export function executeMergeGitHub(operation, manifest, memory) {
+  if (operation.type === 'merge-pr') {
+    const pr = readCutoverPr(manifest, operation.pr);
+    if (pr.merged || pr.head !== operation.head) throw new Error('#' + operation.pr + ' 在预检后发生变化');
+    const result = request(api('PUT', 'repos/' + manifest.newRepo + '/pulls/' + operation.pr + '/merge',
+      { sha: pr.head, merge_method: 'squash' }));
+    if (!result?.merged || !shaPattern.test(result.sha ?? '')) throw new Error('#' + operation.pr + ' 未确认合入');
+    return result;
+  }
+  if (operation.body?.value === '<本次新建 issue>') {
+    if (!Number.isSafeInteger(memory.watchdog)) throw new Error('未取得看门狗 issue 编号');
+    operation = { ...operation, body: { ...operation.body, value: String(memory.watchdog) } };
+  }
+  const result = executeGitHub(operation, manifest);
+  if (operation.body?.body === watchdogMarker) memory.watchdog = result?.number;
+  return result;
+}
+
+export function toLiveReviewStep(manifest, state) {
+  return variableStep('repos/' + manifest.newRepo, state.newVariables, 'MIVO_REVIEW_MODE', 'live');
 }
