@@ -1,0 +1,14 @@
+#!/bin/sh
+# Source: xindong/mivo-canvas-plugin@9cd49f5ad746753c1bcbd97562ce3c749cdd7ed5:scripts/ops/gh-app-router/bin/gh
+# gh 分流包装器入口：代码是 ../gh-app-router.mjs，配置读 ../config.json。
+# 按自身所在目录找代码和配置，不要软链本文件；把 bin/ 目录放进 PATH 或填绝对路径。
+# 用 sh 而不是不带扩展名的 node 脚本：部署副本里没有 package.json，后者可能按 CommonJS 加载。
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P) || exit 127
+node_bin=$(command -v node 2>/dev/null)
+if [ -z "$node_bin" ]; then
+  for c in /opt/homebrew/bin/node /usr/local/bin/node; do
+    if [ -x "$c" ]; then node_bin=$c; break; fi
+  done
+fi
+[ -n "$node_bin" ] || { echo "gh-app-router: 找不到 node" >&2; exit 127; }
+exec "$node_bin" "$here/../gh-app-router.mjs" "$@"

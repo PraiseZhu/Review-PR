@@ -987,6 +987,10 @@ test('清单 schema:三个扫描根、分类器来源 hash、路由上下文', (
   assert.equal(inventory.schemaVersion, 1);
   assert.deepEqual(inventory.roots, ROOTS);
   const body = readFileSync(join(REPO_ROOT, 'review-pr/scripts/vendor/gh-app-classify.mjs'), 'utf8').split('\n').slice(4).join('\n');
+  assert.equal(inventory.classifier.repo, 'PraiseZhu/Review-PR');
+  assert.equal(inventory.classifier.path, 'mivo/gh-app-router/classify.mjs');
+  const source = readFileSync(join(REPO_ROOT, inventory.classifier.path), 'utf8').split('\n').slice(1).join('\n');
+  assert.equal(body, source, 'vendor 应与本仓分流器的分类正文逐字一致');
   assert.equal(createHash('sha256').update(body).digest('hex'), inventory.classifier.sha256, '清单记录的分类器 sha256 要与 vendor 一致');
   assert.match(inventory.classifier.commit, /^[0-9a-f]{40}$/);
   assert.deepEqual(inventory.routingContext.repos, ROUTING_REPOS);
@@ -995,7 +999,7 @@ test('清单 schema:三个扫描根、分类器来源 hash、路由上下文', (
   // 服务器读 wrapper 只认读开关:writes 不在其中,守卫算 serverRoute 用的开关也只给这两个
   assert.deepEqual(Object.keys(SERVER_READ_ROUTES), READ_ROUTE_SWITCHES);
   assert.ok(READ_ROUTE_SWITCHES.every((key) => ROUTE_SWITCHES.includes(key)) && !READ_ROUTE_SWITCHES.includes('writes'));
-  // 清单记录的分类器提交要与 vendor 文件头写的来源一致(搬运基准 #1867 合入提交 e1b1f040f)
+  // 清单和 vendor 文件头记录原样搬入的基线，当前内容按 sha256 核对。
   const header = readFileSync(join(REPO_ROOT, 'review-pr/scripts/vendor/gh-app-classify.mjs'), 'utf8').split('\n')[1];
   assert.ok(header.includes(`@ ${inventory.classifier.commit}`) && header.includes(`sha256 ${inventory.classifier.sha256}`), `vendor 文件头要写清单记录的提交和 sha256: ${header}`);
 });
@@ -1167,10 +1171,8 @@ test('清单里没有 ownerPending、没有任何 flipsIn(读侧 #1751、身份�
   for (const [e, c] of mentions) assert.equal(c.keep?.category, 'praisezhu-exception', `${e.id}/${c.name}: #173 只能出现在 praisezhu-exception 的 reason 里`);
 });
 
-// 白名单外、分类器仍判 PraiseZhu 的 4 个写:原因要写进 reason(见 keep 的 reason 字段)。
+// 白名单外、分类器仍判 PraiseZhu 的 5 个写:原因要写进 reason(见 keep 的 reason 字段)。
 const WRITE_NOT_ALLOWLISTED = [
-  ['round.run_gh.8b66cb29f5', 'new-repo', 'write_method', /mivo-review:merge-ready/],
-  ['round.run_gh.642627cf81', 'new-repo', 'write_method', /mivo-review:merge-ready/],
   ['bypass-reason.gh.7d66324b2a', 'sample', 'fields_without_get', /隐式 POST/],
   ['request-changes-reviewed-pr.write.9215adc842', 'sample', 'write_method', /pulls\/<N>\/comments/],
   ['resolve-threads.ghGraphql.8de05a9f6f', 'mutation', 'graphql_mutation', /GraphQL mutation/],
@@ -1187,6 +1189,9 @@ const MANAGED_LABEL_WRITES = [
   ['lib.ghFn.fb2b3a6c1a', 'sample', 'label_create'],
   ['lib.ghFn.0f9646b182', 'sample', 'label_create'],
   ['lib.ghFn.031d975f12', 'sample', 'label_edit'],
+  // PraiseZhu/Review-PR#269:新仓分流器只放行 PraiseBuild 摘新仓的 mivo-review:merge-ready
+  ['round.run_gh.8b66cb29f5', 'new-repo', 'issue_label_remove'],
+  ['round.run_gh.642627cf81', 'new-repo', 'issue_label_remove'],
 ];
 
 test('SC1:#1752 写侧翻转——白名单内的写判 app-write(四类权限都有),白名单外的 5 个写标 write-not-allowlisted,服务器读 wrapper 里仍是 user', () => {
@@ -1195,7 +1200,8 @@ test('SC1:#1752 写侧翻转——白名单内的写判 app-write(四类权限�
   // + 草稿 PR 摘 review:merge-ready(PraiseZhu/Review-PR#215)的 1 个 issues 类写
   // + 同一个熔断 issue 留言调用转给兜底人时留补名册说明(#219)的 1 个样本
   // + 自动任务 issue(PraiseZhu/Review-PR#246)开 issue 1 个(issues 类)、在 PR 下发关联评论 1 个(pull_requests 类)
-  assert.equal(appWrites.length, 41);
+  // + 新仓摘 mivo-review:merge-ready(PraiseZhu/Review-PR#269 新仓分流例外)2 个 issues 类写
+  assert.equal(appWrites.length, 43);
   // 权限类别只来自分类器:每个 app-write case 当场复算,四类都有覆盖
   const categories = new Set();
   for (const [e, c] of appWrites) {

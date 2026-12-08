@@ -1,7 +1,7 @@
-// [MIVO-PATCH app-read-route] 原样搬运,不要在这里改逻辑。
-// 来源:xindong/mivo-canvas-plugin scripts/ops/gh-app-router/classify.mjs @ e1b1f040fabf90ac6c8d134b133904463a4a6214(#1867 合入提交,PR #1868;原文件 sha256 e2b7ab94747656fd96c0745ab3f08b3196f86efba1ba1f52e99842685ee3a114)。
-// Mini 上的 gh 分流器用同一份规则;服务器发布步骤用它判断「这条 gh 请求能不能改用 App 只读令牌」。
-// 规则要改,先改插件仓那份,再整份重新搬运,并更新 gh-read-route.test.mjs 里的 sha256。
+// [MIVO-PATCH app-read-route] 同步副本，不在这里改逻辑。
+// 来源: PraiseZhu/Review-PR mivo/gh-app-router/classify.mjs @ 292982e75426b0a5d1fe79692122dabe83071557 (原样搬入基线)；当前正文 sha256 3af7285dffb65b88392f16d263164ff2c36d45f0d2d8dec2cbda861791d7f332。
+// Mini 和服务器的分类共用这份规则；本地真源见上方路径。
+// 修改真源后同步本副本和路由清单的 sha256。
 // gh 命令分类器（纯函数，不碰文件系统；readFile 由调用方注入）。
 //
 // 默认走 PraiseZhu（user）。只有同时满足「只读、不依赖身份、目标仓在白名单」的请求
@@ -32,6 +32,13 @@ const toApp = (reason, cmd) => ({ route: APP, reason, cmd })
 const toAppWrite = (reason, cmd, category) => ({ route: APP_WRITE, reason, cmd, category })
 
 const GITHUB_HOST = 'github.com'
+const NEW_REVIEW_REPO = 'xindong/cindy-mivo-plugin'
+const NEW_REVIEW_LABEL = 'mivo-review:merge-ready'
+const NEW_REVIEW_ADMIN_FIELDS = new Map([
+  ['affiliation', 'all'], ['permission', 'admin'], ['per_page', '100'],
+])
+const appOnly = (decision) => ({ ...decision, appOnly: true })
+const isPraiseBuildReviewRepo = (repo, ctx) => repo === NEW_REVIEW_REPO && ctx.app === 'praisebuild'
 
 // REST 子资源白名单：看不懂的子资源默认走 user。branches 故意不放（分支对象里的 protection 摘要随身份变化）。
 const DENY_SEGMENTS = new Set([
@@ -690,7 +697,7 @@ function classifyApi(argv, ctx) {
   const method = (explicit ?? (fields.length > 0 || hasInput ? 'POST' : 'GET')).toUpperCase()
   if (method !== 'GET') {
     // 写必须显式写出方法：`-f` 隐含的 POST 不放；白名单对不上就回到原来的 user 原因。
-    const write = explicit !== undefined && ctx.routes.writes ? classifyApiWrite(method, parsed, endpoint, ctx) : null
+    const write = explicit !== undefined ? classifyApiWrite(method, parsed, endpoint, ctx) : null
     return write ?? toUser(explicit === undefined ? 'fields_without_get' : 'write_method', cmd)
   }
   if (hasInput) return toUser('input_body', cmd)
@@ -705,6 +712,15 @@ function classifyApi(argv, ctx) {
   if (segs.length < 3) return toUser('unsafe_path', cmd)
   if (!ctx.repoSet.has(`${segs[1]}/${segs[2]}`)) return toUser('repo_not_allowlisted', cmd)
   if (segs.length === 3) return toUser('identity_endpoint', cmd) // 仓库对象带随调用者变化的 permissions
+  if (isPraiseBuildReviewRepo(segs.slice(1, 3).join('/'), ctx) && segs.length === 4 && segs[3] === 'collaborators'
+      && !endpoint.includes('?') && parsed.bools.has('paginate') && parsed.bools.has('slurp')
+      && !parsed.values.has('cache')) {
+    const query = toUniqueFields(toFieldEntries(parsed) ?? [])
+    if (query?.size === NEW_REVIEW_ADMIN_FIELDS.size
+        && [...NEW_REVIEW_ADMIN_FIELDS].every(([key, value]) => query.get(key) === value)) {
+      return appOnly(ctx.routes.adminRead ? toApp('rest_admin_read', cmd) : toUser('admin_read_disabled', cmd))
+    }
+  }
   if (isMetadataRead(segs.slice(3))) return toApp('rest_metadata', cmd)
   const switched = switchedRestReason(segs.slice(3), ctx.routes)
   if (switched) return toApp(switched, cmd)
@@ -938,15 +954,30 @@ function apiWriteBodyOk(kind, parsed, ctx) {
 }
 
 function classifyApiWrite(method, parsed, endpoint, ctx) {
+  if (!ctx.routes.writes && ctx.app !== 'praisebuild') return null
   if (endpoint.includes('?')) return null
   const split = parseRestSegments(endpoint)
   if (split.reason || split.slashAt.length > 0) return null
   const { segs, rawSegs } = split
   if (segs[0] !== 'repos' || segs.length < 4 || !ctx.repoSet.has(`${segs[1]}/${segs[2]}`)) return null
-  const hit = matchApiWriteEndpoint(method, segs.slice(3), rawSegs.slice(3))
-  if (!hit) return null
+  const tail = segs.slice(3)
+  const repo = segs.slice(1, 3).join('/')
   // 分页 / 缓存 / 预览头对写没有意义，出现就是看不懂。
   if (parsed.bools.has('paginate') || parsed.bools.has('slurp') || parsed.values.has('cache') || parsed.values.has('preview')) return null
+  if (isPraiseBuildReviewRepo(repo, ctx) && tail[0] === 'issues' && NUMBER_ARG.test(tail[1]) && tail[2] === 'labels') {
+    const fields = parsed.values.has('input') ? null : toFieldEntries(parsed)
+    const add = method === 'POST' && tail.length === 3 && fields?.length === 1
+      && fields[0][0] === 'labels[]' && fields[0][1] === NEW_REVIEW_LABEL
+    const remove = method === 'DELETE' && tail.length === 4 && rawSegs[6] === NEW_REVIEW_LABEL
+      && apiWriteBodyOk('none', parsed, ctx)
+    if (add || remove) {
+      const reason = add ? 'issue_labels_add' : 'issue_label_remove'
+      return appOnly(ctx.routes.writes ? toAppWrite(reason, 'api', 'issues') : toUser('writes_disabled', 'api'))
+    }
+  }
+  if (!ctx.routes.writes) return null
+  const hit = matchApiWriteEndpoint(method, tail, rawSegs.slice(3))
+  if (!hit) return null
   if (!apiWriteBodyOk(hit.body, parsed, ctx)) return null
   return toAppWrite(hit.reason, 'api', hit.category)
 }
@@ -1026,9 +1057,10 @@ function classifyRead(key, argv, ctx) {
 // entry
 const HELP_FIRST = new Set(['--version', '-v', 'version', 'help', '--help', '-h'])
 
-export function classify(argv, { repos = [], routes = {}, env = {}, stdinText = null, readFile, stdoutIsTTY = false } = {}) {
+export function classify(argv, { repos = [], routes = {}, env = {}, stdinText = null, readFile, stdoutIsTTY = false, app = 'praisebuild' } = {}) {
   argv = normalizeRootFlags(argv)
   const ctx = {
+    app,
     repoSet: new Set(repos.map((r) => r.toLowerCase())),
     routes: toRouteSwitches(routes),
     env,
@@ -1095,9 +1127,13 @@ const FALLBACK_SPEC = makeSpec({ value: [...REPO_FLAG, 'body:b', 'body-file:F', 
 
 // 短 `-h` 在这些命令里是带值选项，不是 help：`repo create|edit -h <homepage>`、`config get|list|set -h <host>`
 // （gh 2.92 全量命令树里只有这几类；`auth *` 的 `-h` 也是值选项，但整条 `auth` 本来就不占槽）。
-// 它们走 FALLBACK_SPEC，不在这里排除时 hasBareExemptOption 会把 `-h` 当 help，真实的 PATCH 就绕过并发槽。
-// gh 升级后新增了把 `-h` 当值的命令时，这里要补。
-const H_VALUE_COMMANDS = new Set(['repo create', 'repo edit', 'config get', 'config list', 'config set'])
+// 它们走 FALLBACK_SPEC，不在这里排除时 hasBareExemptOption 会把 `-h` 当 help，真实的 PATCH 就绕过并发槽；
+// 只排除不注册也不行：`-h <值>` 会记成 unknown，同一 argv 里真正的 `--help` 就认不出来（QA #1755）。
+// 所以按命令把 `-h` 注册成对应的带值长选项。gh 升级后新增了把 `-h` 当值的命令时，这里要补。
+const H_VALUE_COMMANDS = new Map([
+  ['repo create', 'homepage'], ['repo edit', 'homepage'],
+  ['config get', 'host'], ['config list', 'host'], ['config set', 'host'],
+])
 
 // 每个命令实际生效的 flag spec：命令自己的 spec 加上 gh 的全局布尔 `--help`。
 // `--help` 是 root 的 persistent flag，任何子命令都认，也吃 `=true|false` 并按 pflag 的「最后一次赋值生效」；
@@ -1111,7 +1147,13 @@ function commandFlags(argv) {
   else if (Object.hasOwn(READ_COMMANDS, key)) spec = READ_COMMANDS[key].spec
   const long = new Map(spec.long)
   long.set('help', 'bool')
-  return { key, spec: { long, short: spec.short }, shortHelp: !spec.short.has('h') && !H_VALUE_COMMANDS.has(key) }
+  const short = new Map(spec.short)
+  const hValue = H_VALUE_COMMANDS.get(key)
+  if (hValue && !short.has('h')) {
+    long.set(hValue, 'value')
+    short.set('h', hValue)
+  }
+  return { key, spec: { long, short }, shortHelp: !short.has('h') }
 }
 
 // 这条 argv 是不是 help 请求。认不出的选项说明 argv 本身不合法（gh 自己会报 unknown flag 退出），
