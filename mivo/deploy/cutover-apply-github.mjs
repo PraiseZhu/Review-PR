@@ -97,9 +97,9 @@ export function undoGitHub(operation, manifest) {
     throw new Error('回滚目标不在新仓换仓范围内');
   }
   if (manifest.rulesMode === 'merge' && relative.startsWith('rulesets/')) {
-    if (operation.method !== 'DELETE' || ![mergeChecks, mergeApprovals].some((rule) => same(operation.expectedRule, rule)) ||
+    if (operation.method !== 'DELETE' || !same(operation.expectedRule, mergeChecks) ||
         !same(comparableRuleSet(ruleBody(request(api('GET', operation.endpoint)))), operation.expectedRule)) {
-      throw new Error('目标不是本轮新增且未变化的 A/B 规则集，不删除');
+      throw new Error('目标不是本轮新增且未变化的 A 规则集（mivo-merge-checks），不删除');
     }
   }
   request(operation);
@@ -143,7 +143,7 @@ export function readGitHubState(manifest) {
   }
   const oldRules = merge ? [] : readRules(source);
   const newRules = merge ? fromList(destination + '/rulesets?includes_parents=true').map((summary) =>
-    summary.source_type === 'Repository' && [mergeChecks.name, mergeApprovals.name].includes(summary.name)
+    summary.source_type === 'Repository' && summary.name === mergeChecks.name
       ? { ...summary, body: ruleBody(request(api('GET', destination + '/rulesets/' + summary.id))) } : summary) : readRules(destination);
   const environments = fromList(destination + '/environments', 'environments');
   const environment = environments.some(({ name }) => name === envName)
@@ -316,16 +316,12 @@ export const mergeChecks = { ...onMain, name: 'mivo-merge-checks', bypass_actors
     required_status_checks: ['mivo-policy', 'mivo-verify', 'review-pr'].map((context) => ({ context, integration_id: 15368 })) } },
   pullRequestRule({}), { type: 'deletion' }, { type: 'non_fast_forward' },
 ] };
-export const mergeApprovals = { ...onMain, name: 'mivo-merge-approvals', bypass_actors: [
-  { actor_id: 5, actor_type: 'RepositoryRole', bypass_mode: 'pull_request' },
-  { actor_id: 5642127, actor_type: 'Integration', bypass_mode: 'pull_request' },
-], rules: [pullRequestRule({ dismiss_stale_reviews_on_push: true, require_code_owner_review: true,
-  require_last_push_approval: true, required_approving_review_count: 1, required_review_thread_resolution: true })] };
+// 用户 2026-12-08 定：只建 A（三项检查过了协作者就能合，不要人工批准），不建批准规则集 B。
 export const readyLabel = 'mivo-review:merge-ready';
 
 export function checkTeamRules(state) {
   if (state.newRules.some(({ name, enforcement }) => name === 'mivo-team-boundaries' && enforcement === 'active')) {
-    throw new Error('新仓 mivo-team-boundaries 已启用；与 A/B 批准分工冲突，联系新仓团队，不改不删');
+    throw new Error('新仓 mivo-team-boundaries 已启用；可能加人工批准，和用户定的「三项检查过了就能合」不符，先请用户处理，工具不改不删');
   }
 }
 
@@ -418,9 +414,9 @@ export function toMergeGitHubPlan(manifest, state, { skillSha, reviewPr, slackPr
   if (!shaPattern.test(skillSha ?? '')) throw new Error('缺已核对的新仓 skill SHA');
   const profile = loadRepoProfile('xindong/cindy-mivo-plugin');
   checkTeamRules(state);
-  if (!manifest.rehearsal && !manifest.mergeRules) throw new Error('缺用户与新仓团队核准的 A/B 规则清单（mergeRules）');
-  const rules = manifest.mergeRules ?? [mergeChecks, mergeApprovals];
-  if (!same(rules, [mergeChecks, mergeApprovals])) throw new Error('A/B 规则和本次约定不一致，不执行');
+  if (!manifest.rehearsal && !manifest.mergeRules) throw new Error('缺用户核准的 A 规则清单（mergeRules）');
+  const rules = manifest.mergeRules ?? [mergeChecks];
+  if (!same(rules, [mergeChecks])) throw new Error('规则清单和本次约定（只建 A）不一致，不执行');
   const ruleSteps = rules.map((rule) => {
     const entries = state.newRules.filter(({ name }) => name === rule.name);
     if (entries.length > 1 || entries.length && (!entries[0].body || !same(comparableRuleSet(entries[0].body), rule))) {

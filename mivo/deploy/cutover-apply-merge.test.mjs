@@ -6,7 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { toManifest } from './cutover-lib.mjs';
-import { mergeChecks, mergeApprovals, readCutoverPr, readReviewSkillSha, readyLabel, toMergeGitHubPlan, toReviewShutdown } from './cutover-apply-github.mjs';
+import { mergeChecks, readCutoverPr, readReviewSkillSha, readyLabel, toMergeGitHubPlan, toReviewShutdown, undoGitHub } from './cutover-apply-github.mjs';
 import { checkRouterRelease, executeMini, hasMergePolicyRepo, miniPlist, prepareMiniStep, readMergeMini, toLiveMiniStep, toMergePolicyShutdownStep, toMonitorScript, toSweeperScript, undoMini } from './cutover-apply-mini.mjs';
 import { readJournal, runMergeCutover, runRollback } from './cutover-apply.mjs';
 import { toRunnerBatch, waitForSeats } from './cutover-apply-server.mjs';
@@ -19,9 +19,14 @@ const oldRepo = 'xindong/mivo-canvas-plugin';
 const newRepo = 'xindong/cindy-mivo-plugin';
 const skillSha = 'b'.repeat(40);
 const head = 'a'.repeat(40);
-const manifest = toManifest(JSON.stringify({ version: 1, oldRepo, newRepo, kind: 'fresh', rulesMode: 'merge', mergeRules: [mergeChecks, mergeApprovals],
+const manifestRaw = { version: 1, oldRepo, newRepo, kind: 'fresh', rulesMode: 'merge', mergeRules: [mergeChecks],
   reviewPr: 23, slackPr: 26, selfTestPr: 100, migrationStart: '2026-01-01T00:00:00Z',
-  server: { issue: 24, firstBatch: 5, seats: 40, timeoutSeconds: 1 } }));
+  server: { issue: 24, firstBatch: 5, seats: 40, timeoutSeconds: 1 } };
+const manifest = toManifest(JSON.stringify(manifestRaw));
+// 用户 2026-12-08 取消的批准规则集 B，只用来证明它不会再被建或删。
+const formerApprovals = { target: 'branch', enforcement: 'active', conditions: { ref_name: { include: ['~DEFAULT_BRANCH'], exclude: [] } },
+  name: 'mivo-merge-approvals', bypass_actors: [{ actor_id: 5, actor_type: 'RepositoryRole', bypass_mode: 'pull_request' }],
+  rules: [{ type: 'pull_request', parameters: { required_approving_review_count: 1 } }] };
 const slack = ['merge-thanks.yml', 'slack-issue-inbound.yml'];
 const workflows = (names, state) => names.map((file) => ({ path: '.github/workflows/' + file, state }));
 const vars = (values) => Object.entries(values).map(([name, value]) => ({ name, value }));
@@ -35,14 +40,17 @@ function fixture() {
     newWorkflows: [], secrets: [], environmentSecrets: [], branchPolicies: [], environment: null, issues: [] };
 }
 
-test('SC3/SC11/SC12/SC13: only additive labels and A/B rules; old Slack off before new activation; old review shutdown excludes handoff', () => {
+test('SC3/SC11/SC12/SC13: only additive labels and rule A only; old Slack off before new activation; old review shutdown excludes handoff', () => {
   const state = fixture();
   const prs = { skillSha, reviewPr: { head }, slackPr: { head } };
   const active = toMergeGitHubPlan(manifest, state, prs).filter(({ skip }) => !skip);
   const methods = active.map(({ operation }) => operation);
-  assert.deepEqual(methods.filter(({ endpoint }) => endpoint?.includes('rulesets')).map(({ body }) => body), [mergeChecks, mergeApprovals]);
+  assert.deepEqual(methods.filter(({ endpoint }) => endpoint?.includes('rulesets')).map(({ body }) => body), [mergeChecks]);
   assert.deepEqual(methods.filter(({ endpoint }) => endpoint?.endsWith('/labels')).map(({ body }) => body.name), ['create', readyLabel]);
-  assert.deepEqual(mergeApprovals.bypass_actors.map(({ actor_type, actor_id }) => [actor_type, actor_id]), [['RepositoryRole', 5], ['Integration', 5642127]]);
+  const pullRequest = mergeChecks.rules.find(({ type }) => type === 'pull_request').parameters;
+  assert.deepEqual([mergeChecks.bypass_actors, pullRequest.required_approving_review_count, pullRequest.allowed_merge_methods], [[], 0, ['squash']]);
+  assert.throws(() => toMergeGitHubPlan({ ...manifest, mergeRules: [mergeChecks, formerApprovals] }, fixture(), prs), /只建 A/);
+  assert.throws(() => toManifest(JSON.stringify({ ...manifestRaw, mergeRules: [mergeChecks, formerApprovals] })), /只一套/);
   assert.equal(methods.find(({ body }) => body?.name === 'MIVO_REVIEW_SKILL_SHA').body.value, skillSha);
   assert.equal(methods[0].pr, 23);
   const later = methods.findIndex(({ pr }) => pr === 26);
@@ -58,9 +66,32 @@ test('SC3/SC11/SC12/SC13: only additive labels and A/B rules; old Slack off befo
   assert.throws(() => toMergeGitHubPlan(manifest, state, prs), /同名但内容不符/);
 });
 
+test('SC6: rollback deletes only an unchanged rule A; any other ruleset is refused before GitHub is read', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'undo-rules-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const log = path.join(dir, 'calls.log');
+  const body = path.join(dir, 'ruleset.json');
+  fs.writeFileSync(body, JSON.stringify({ id: 9, ...mergeChecks }));
+  fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/sh\necho "$3 $4" >> "$GH_LOG"\n[ "$3" = GET ] && cat "$GH_BODY"\nexit 0\n', { mode: 0o755 });
+  const saved = { PATH: process.env.PATH, GH_LOG: process.env.GH_LOG, GH_BODY: process.env.GH_BODY };
+  t.after(() => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  Object.assign(process.env, { PATH: dir + path.delimiter + process.env.PATH, GH_LOG: log, GH_BODY: body });
+  const endpoint = 'repos/' + newRepo + '/rulesets/9';
+  undoGitHub({ method: 'DELETE', endpoint, expectedRule: mergeChecks }, manifest);
+  assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n'), ['GET ' + endpoint, 'DELETE ' + endpoint]);
+  fs.rmSync(log);
+  assert.throws(() => undoGitHub({ method: 'DELETE', endpoint, expectedRule: formerApprovals }, manifest), /A 规则集（mivo-merge-checks），不删除/);
+  assert.equal(fs.existsSync(log), false, '不是 A 的规则集不该再读或删');
+});
+
 test('SC3: repeated GitHub stage preserves live mode and produces no writes', () => {
   const state = fixture();
-  for (const body of [mergeChecks, mergeApprovals]) state.newRules.push({ name: body.name, body });
+  state.newRules.push({ name: mergeChecks.name, body: mergeChecks });
   state.oldVariables = vars({ MIVO_SLACK_CHANNEL_ID: 'C_TEST', MIVO_SLACK_INBOUND_ENABLED: 'false' });
   state.newVariables = vars({ MIVO_SLACK_CHANNEL_ID: 'C_TEST', MIVO_SLACK_INBOUND_ENABLED: 'true', MIVO_REVIEW_MODE: 'live',
     MIVO_REVIEW_RUNNER_LABEL: 'mivo-review', MIVO_REVIEW_SKILL_SHA: skillSha, MIVO_REVIEW_WATCHDOG_ISSUE: '50' });
@@ -190,7 +221,7 @@ test('SC5/SC9: Mini target lookup uses config / per-worktree origin; known inven
   assert.match(output, /prState\(n, wt\)/);
   assert.match(output, /prState\(n, dir\)/);
   const inventory = toCutoverInventory();
-  assert.match(inventory.devices['Cindy Linux'], /离线/);
+  assert.match(inventory.devices['Cindy Linux'], /休眠不用.*重新开机时再查/);
   assert.deepEqual(inventory.external.map(({ issue }) => issue), [58, 48]);
   for (const row of inventory.tasks) assert.ok(row.id && row.original && row.next && ['改', '核对', '不迁移', '保留'].includes(row.disposition));
 });

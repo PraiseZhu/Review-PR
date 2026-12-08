@@ -58,8 +58,8 @@ export function toManifest(text) {
         !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(raw.migrationStart) ||
         !Number.isFinite(Date.parse(raw.migrationStart)))) throw bad('migrationStart', '须是 UTC ISO 时间');
     merge.migrationStart = raw.migrationStart ?? null;
-    if (raw.mergeRules != null && (!Array.isArray(raw.mergeRules) || raw.mergeRules.length !== 2 ||
-        raw.mergeRules.some((rule) => !rule || typeof rule !== 'object' || Array.isArray(rule)))) throw bad('mergeRules', '须为核准的 A/B 两套规则');
+    if (raw.mergeRules != null && (!Array.isArray(raw.mergeRules) || raw.mergeRules.length !== 1 ||
+        raw.mergeRules.some((rule) => !rule || typeof rule !== 'object' || Array.isArray(rule)))) throw bad('mergeRules', '须为用户核准的 A 规则（只一套）');
     merge.mergeRules = raw.mergeRules ?? null;
     const prioFile = raw.prioRepoClassFile ?? 'acceptance/tools/.prio/repo-class.json';
     if (typeof prioFile !== 'string' || !/^(?:[A-Za-z0-9._ -]+\/)+repo-class\.json$/.test(prioFile) ||

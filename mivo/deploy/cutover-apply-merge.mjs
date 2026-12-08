@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { MINI_CONFIG_REL } from '../lib/common.mjs';
 import { localPath, runMergeCutover } from './cutover-apply.mjs';
-import { checkSecrets, checkTeamRules, executeMergeGitHub, fromList, mergeApprovals, mergeChecks, readCutoverPr, readGitHubState, readReviewSkillSha, readyLabel, request,
+import { checkSecrets, checkTeamRules, executeMergeGitHub, fromList, mergeChecks, readCutoverPr, readGitHubState, readReviewSkillSha, readyLabel, request,
   toLiveReviewStep, toMergeGitHubPlan, toReviewShutdown } from './cutover-apply-github.mjs';
 import { executeMini, hasMergePolicyRepo, prepareMiniStep, readMergeMini, toLiveMiniStep, toMergePolicyShutdownStep } from './cutover-apply-mini.mjs';
 import { batchReady, onlineRunnerSeats, toRunnerBatch, toRunnerStep, waitForSeats } from './cutover-apply-server.mjs';
@@ -122,8 +122,8 @@ export function showMergePlan(manifest) {
   console.log('# 新仓切换 ' + manifest.oldRepo + ' → ' + manifest.newRepo);
   console.log('Mini 前置：暂停分流使用方，按 Review-PR #269 已合入的固定 SHA 备份并安装三个 App 的六个分流文件，逐文件 cmp、检查 bin/gh 可执行，再写同一 SHA 的 VERSION；不动 config.json、state/ 或停用开关。');
   console.log('GitHub（先审查链路、后 Slack/致谢）→ runner 第一批 → Mini dry-run → 自测 #' + manifest.selfTestPr +
-    ' → 转 live → 先让合并伙伴停接老仓再停老仓三项审查工作流 → runner 第二批。只新增 A/B 规则，不改新仓团队规则。');
-  console.log('A/B 规则示例（经用户与新仓团队确认后填入 mergeRules）：\n' + JSON.stringify([mergeChecks, mergeApprovals], null, 2));
+    ' → 转 live → 先让合并伙伴停接老仓再停老仓三项审查工作流 → runner 第二批。只新增 A 规则（mivo-merge-checks），不建批准规则集，不改新仓团队规则。');
+  console.log('A 规则（用户 2026-12-08 定：只建 A，三项检查过了就能合，不要人工批准；原样填入 mergeRules）：\n' + JSON.stringify([mergeChecks], null, 2));
   for (const batch of [1, 2]) console.log(toRunnerBatch(manifest, batch).body);
   console.log(JSON.stringify(toCutoverInventory(), null, 2));
   return 0;
@@ -136,7 +136,7 @@ export function previewMerge(manifest, mini) {
     catch (error) { items.push({ item, status: 'blocked', detail: error.message }); }
   };
   const repo = 'repos/' + manifest.newRepo;
-  check('用户与团队核准的 A/B 清单', () => {
+  check('用户核准的 A 规则清单', () => {
     if (!manifest.rehearsal && !manifest.mergeRules) throw new Error('清单的 mergeRules 仍未填写');
     return '已填写；实际内容在 GitHub 计划中校验';
   });
@@ -183,7 +183,7 @@ export function previewMerge(manifest, mini) {
     const rules = fromList(repo + '/rulesets?includes_parents=true');
     const enabled = rules.some(({ name, enforcement }) => name === 'mivo-team-boundaries' && enforcement === 'active');
     items.push({ item: 'mivo-team-boundaries', status: enabled ? 'blocked' : 'ok', detail: enabled
-      ? '已启用；与 A/B 方案冲突，须先由新仓团队处理，工具不改不删' : '未启用' });
+      ? '已启用；可能加人工批准，和用户定的「三项检查过了就能合」不符，先请用户处理，工具不改不删' : '未启用' });
   } catch (error) { items.push({ item: 'mivo-team-boundaries', status: 'blocked', detail: '查不了：' + error.message }); }
   return items;
 }

@@ -4,7 +4,7 @@ export function toCutoverInventory() {
     "devinExclusion": {
       "disposition": "不迁移",
       "reason": "用户 2026-12-02 决定 Devin 一律不迁移；验收机定时、Devin QA 自动化及任何在 Devin 上运行的任务保持原样。",
-      "coverage": "已核对 8 台可读设备的任务名、执行引擎、工作目录、入口及相关提示词。未见单列的 Devin 验收/QA 定时；不代表 Devin 侧或离线 Cindy Linux 没有任务。",
+      "coverage": "已核对 8 台可读设备的任务名、执行引擎、工作目录、入口及相关提示词。未见单列的 Devin 验收/QA 定时；不代表 Devin 侧没有任务。Cindy Linux 是休眠机，用户 2026-12-08 定不纳入本次迁移。",
       "exception": "Vigil prio-sync 的 repo-class.json 虽在 acceptance/tools/.prio/ 下，但不属于 Devin，仍登记新仓。"
     },
     "devices": {
@@ -16,7 +16,7 @@ export function toCutoverInventory() {
       "M3 MAX": 0,
       "Praise Linux": 0,
       "CindyCloud": 0,
-      "Cindy Linux": "离线，迁移前由主控补查；不能当作无任务"
+      "Cindy Linux": "休眠不用，用户 2026-12-08 定不纳入；以后重新开机时再查它的定时任务"
     },
     "tasks": [
       {
