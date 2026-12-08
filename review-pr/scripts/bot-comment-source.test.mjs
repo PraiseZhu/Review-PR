@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fetchPrCommentsWithAuthorType, isBotComment } from './lib.mjs';
+import { fetchDiscussionIssueComments, fetchPrCommentsWithAuthorType, isBotComment, selectDiscussionIssueReleases } from './lib.mjs';
 import { normalizeReviewActor } from './reviewer-identity.mjs';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -63,11 +63,11 @@ test('close-product-issue 只读 body marker 的两处 --json comments 不算违
   assert.deepEqual(findBareCommentAuthorUses(source), []);
 });
 
-test('context.readDiscussionIssue 不再用 gh issue view --json comments,评论改读带类型的分页 REST', () => {
+test('context.readDiscussionIssue 使用带作者类型的评论读取，新仓额外读取折叠状态', () => {
   const context = readFileSync(join(ROOT, 'review-pr/scripts/context.mjs'), 'utf8');
   assert.equal(/'state,comments,updatedAt,title,body'/.test(context), false);
   assert.match(context, /'--json', 'state,updatedAt,title,body'/);
-  assert.match(context, /fetchPrCommentsWithAuthorType\(slug, issueNum\)/);
+  assert.match(context, /repoAdminSource\s*\? fetchDiscussionIssueComments\(slug, issueNum\)\s*: fetchPrCommentsWithAuthorType\(slug, issueNum\)/);
 });
 
 test('裸 login 的 bot 评论:带类型的 REST 来源把它识别成 bot,gh --json 形态(无类型)识别不出', () => {
@@ -82,4 +82,45 @@ test('裸 login 的 bot 评论:带类型的 REST 来源把它识别成 bot,gh --
   assert.equal(isBotComment({ author: { login: 'github-actions' } }), false);
   assert.equal(normalizeReviewActor('github-actions').isBot, false);
   assert.equal(comments[0].createdAt, '2026-11-04T00:00:00Z');
+});
+
+test('SC11:分页读取的 Slack 和确认 issue 评论被折叠后都不能放行', () => {
+  for (const isMinimized of [true, false]) {
+    const createdAt = '2026-12-02T10:00:00Z';
+    const slack = { author: { login: 'github-actions', __typename: 'Bot' }, isMinimized, createdAt,
+      body: '来自 Slack #reviews · @secondadmin\n\n同意放行\n\n<!-- slack-inbound C1:1.01 -->', url: 'https://github.com/o/r/issues/5#issuecomment-1' };
+    const direct = { author: { login: 'newadmin7', __typename: 'User' }, isMinimized, createdAt,
+      body: '同意放行', url: 'https://github.com/o/r/issues/5#issuecomment-2' };
+    const cursors = [];
+    const comments = fetchDiscussionIssueComments('o/r', 5, {
+      ghGraphqlFn: (query, { owner, repo, num, cursor }) => {
+        assert.match(query, /issue\(number:\$num\)/);
+        assert.match(query, /\bisMinimized\b/);
+        assert.deepEqual([owner, repo, num], ['o', 'r', 5]);
+        cursors.push(cursor);
+        return { data: { repository: { issue: { comments: { totalCount: 2, nodes: [cursor ? direct : slack],
+          pageInfo: { hasNextPage: !cursor, endCursor: cursor ? null : 'second-page' } } } } } };
+      },
+    });
+    assert.deepEqual(comments.map(isBotComment), [true, false]);
+    const releases = selectDiscussionIssueReleases({ pr: 7, repoAdminSource: true, authorLogin: 'contributor',
+      issue: { title: '维护者确认 · PR #7', body: '关联 PR:#7\n\n<!-- review-pr:signoff-mode=normal -->', comments },
+      syncBots: ['github-actions[bot]'], maintainers: ['newadmin7', 'secondadmin'], slackEnabled: true, commentEnabled: true });
+    assert.deepEqual([releases.slackRelease?.by ?? null, releases.issueCommentRelease?.by ?? null],
+      isMinimized ? [null, null] : ['secondadmin', 'newadmin7']);
+    assert.deepEqual(cursors, [undefined, 'second-page']);
+  }
+});
+
+test('SC11:确认 issue 评论缺页、部分失败或缺折叠状态时，不返回任何已读评论', () => {
+  for (const [nodes, errors, message] of [
+    [[], [], /分页不完整:0\/1/],
+    [[{ isMinimized: false }], [{ message: 'partial denied' }], /partial denied/],
+    [[{}], [], /isMinimized/],
+  ]) {
+    const ghGraphqlFn = () => ({ errors, data: { repository: { issue: { comments: {
+      totalCount: 1, nodes, pageInfo: { hasNextPage: false, endCursor: null },
+    } } } } });
+    assert.throws(() => fetchDiscussionIssueComments('o/r', 5, { ghGraphqlFn }), message);
+  }
 });

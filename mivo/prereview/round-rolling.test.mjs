@@ -38,6 +38,8 @@ const codeScan = await load('mivo/lib/code-scan.mjs');
 const retry = await load('mivo/lib/retry.mjs');
 const health = await load('mivo/lib/health.mjs');
 const handoff = await load('mivo/lib/handoff.mjs');
+const repoProfiles = await load('mivo/lib/repo-profile.mjs');
+const fixtureProfile = { ...repoProfiles, loadRepoProfile: (repo) => ({ ...repoProfiles.loadRepoProfile(repoProfiles.LEGACY_REPO), repo }) };
 const scope = await load('mivo/lib/scope.mjs');
 const tupleLib = await load('mivo/deploy/tuple-lib.mjs');
 // [MIVO-PATCH gate-bases] round.mjs 的检查名取自 gate-bases.mjs;沙箱里没有 import,显式注入真实 checkNameFor 与固定的 fixture 门禁配置(不读线上配置)。
@@ -187,7 +189,7 @@ function makeFixture(scenario) {
     constructor(...args) { super(...(args.length ? args : [clockMs])); }
     static now() { return clockMs; }
   }
-  const sandbox = { ...common, ...admission, ...gates, ...codeScan, ...retry, ...handoff, ...gateBaseInjection, ...fuseInjection, previousFromResult: scope.previousFromResult,
+  const sandbox = { ...common, ...admission, ...gates, ...codeScan, ...retry, ...handoff, ...fixtureProfile, ...gateBaseInjection, ...fuseInjection, previousFromResult: scope.previousFromResult,
     dirname, join, resolve, randomUUID, Date: FixtureDate,
     inBusinessWindow: () => health.inBusinessWindow(new Date(clockMs)),
     nowIso: () => new Date(clockMs).toISOString(), readJson, writeJson,
@@ -650,7 +652,7 @@ function makeWorld({ start = '2026-10-14T02:00:00Z', maxParallel = 10, instance 
       static now() { return w.now; }
     }
     // 孤儿停点(Review-PR#205):撤销动作在 deploy/orphan-hold.test.mjs 里测;这里只验证 round.mjs 怎么接结果,reconcileOrphanHold 由世界注入。
-    const sandbox = { ...common, ...admission, ...keyStatus, ...gates, ...codeScan, ...retry, ...handoff, ...gateBaseInjection, ...fuseInjection, previousFromResult: scope.previousFromResult, dirname, join, resolve, randomUUID, Date: FixtureDate,
+    const sandbox = { ...common, ...admission, ...keyStatus, ...gates, ...codeScan, ...retry, ...handoff, ...fixtureProfile, ...gateBaseInjection, ...fuseInjection, previousFromResult: scope.previousFromResult, dirname, join, resolve, randomUUID, Date: FixtureDate,
       toHoldAlert: tupleLib.toHoldAlert, reconcileOrphanHold: (options) => w.reconcileOrphanHold(options),
       inBusinessWindow: () => health.inBusinessWindow(new Date(w.now)), nowIso: () => iso(w.now),
       readJson: (file, fallback) => {

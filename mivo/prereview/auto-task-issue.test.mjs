@@ -72,7 +72,7 @@ function makeWorld({ mode = 'live', features = { mode: 'enforce', autoIssue: { .
     return { ok: false, stderr: `unexpected ${args.join(' ')}` };
   };
   const sandbox = {
-    CONFIG: { mode, targetRepo: R, repoRoot: '/repo' }, ENV: {}, SKILL_ROOT: '/skill', join, process: { env: {} },
+    CONFIG: { mode, targetRepo: R, repoRoot: '/repo', profile: { featuresFile: '/features.json' } }, ENV: {}, SKILL_ROOT: '/skill', join, process: { env: {} },
     loadTaskIssueMode: () => structuredClone(features),
     readTaskIssue, toAutoTaskIssue, isAutoTaskIssue, AUTO_LINK_MARKER, splitDiffByFile,
     readFileSync: (file) => { if (String(file).endsWith('pr-7-live.diff')) return diff; throw new Error(`unexpected read ${file}`); },

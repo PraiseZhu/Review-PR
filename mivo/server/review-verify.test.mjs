@@ -149,7 +149,7 @@ test('applyVerification:按单条 finding 的 uid 应用;推翻/降级的 P1 移
 
 test('报告:核对员推翻/降级各单列一节(公开标题与证据/理由);#248 SC2 全部卡点被推翻/降级时照常写不阻断,不再请人工看一眼', () => {
   const REPORT = ['## Findings', '无', '## Rule coverage', 'AGENTS.md', '## Verification', '未执行', '## Overall', 'changes-requested —— 2 条 P0/P1/P2/P2'].join('\n');
-  const args = { report: REPORT, pr: 1, url: 'https://github.com/o/r/pull/1', head: 'a'.repeat(40), base: 'b'.repeat(40), tier: 'standard', scope: { mode: 'full', reason: '首次' } };
+  const args = { report: REPORT, pr: 1, url: 'https://github.com/xindong/mivo-canvas-plugin/pull/1', head: 'a'.repeat(40), base: 'b'.repeat(40), tier: 'standard', scope: { mode: 'full', reason: '首次' } };
   const refuted = [{ severity: 'P1', title: '空指针', path: 'src/a.ts', line: 2, evidence: [{ path: 'src/b.ts', line: 9 }], note: '调用方已判空' }];
   const downgraded = [{ severity: 'P1', title: '提示文案', path: 'src/c.ts', line: null, note: '只影响文案' }];
   const all = finalizeReport({ ...args, findings: [], verifierRefuted: refuted, verifierDowngraded: downgraded });
@@ -306,11 +306,11 @@ process.stdout.write(JSON.stringify({ id: 5 }));
     writeFileSync(join(work, 'input', 'context.json'), JSON.stringify({ pr: 7, meta: { title: 't' } }));
     writeFileSync(join(work, 'input', 'pr.diff'), diff);
     writeFileSync(join(work, 'input', 'scope.json'), '{}');
-    const input = { targetRepo: 'o/r', workflowRepo: 'o/r', pr: 7, head, base: head, tier: 'standard', prevRunId: '', roundId: 'round-12345678',
+    const input = { targetRepo: 'xindong/mivo-canvas-plugin', workflowRepo: 'xindong/mivo-canvas-plugin', pr: 7, head, base: head, tier: 'standard', prevRunId: '', roundId: 'round-12345678',
       attempt: 1, mode, action: 'review', skillSha: 'a'.repeat(40), runId: '42', runUrl: '' };
     writeFileSync(join(work, 'state.json'), JSON.stringify({ version: 1, input, phase: 'prepared', tier: 'standard', warnings: [], errors: [],
       jobStart: { at: new Date().toISOString(), from: 'job' }, lockToken: 't', authorityDigest: 'd',
-      context: { file: join(work, 'input', 'context.json'), diffFile: join(work, 'input', 'pr.diff'), url: 'https://github.com/o/r/pull/7',
+      context: { file: join(work, 'input', 'context.json'), diffFile: join(work, 'input', 'pr.diff'), url: 'https://github.com/xindong/mivo-canvas-plugin/pull/7',
         evidence: { head, base: head, baseRefName: 'main', diffHash: 'd1' }, baseRefName: 'main', viewerIsAuthor: false },
       current: { specDigest: 'spec-xyz', filePatchHashes: { 'src/a.ts': 'h' }, totalDiffLines: 1, triggerKinds: [] },
       scope: { mode: 'full', reason: '没有上一轮审查记录', files: ['src/a.ts'], previousFindings: [] }, checkRunId: 99, pendingGates: [],

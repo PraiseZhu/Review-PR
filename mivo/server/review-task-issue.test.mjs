@@ -16,11 +16,11 @@ function run(taskIssue) {
   const work = mkdtempSync(join(tmpdir(), 'mivo-review-task-issue-'));
   try {
     for (const dir of ['input', 'out', 'repo']) mkdirSync(join(work, dir), { recursive: true });
-    const input = { targetRepo: 'o/r', workflowRepo: 'o/r', pr: 7, head: SHA, base: SHA, tier: 'standard', prevRunId: '',
+    const input = { targetRepo: 'xindong/mivo-canvas-plugin', workflowRepo: 'xindong/mivo-canvas-plugin', pr: 7, head: SHA, base: SHA, tier: 'standard', prevRunId: '',
       roundId: 'round-12345678', attempt: 1, mode: 'dry-run', action: 'protected-approve', skillSha: SHA, runId: '9', runUrl: '' };
     const protectedApproval = { by: 'maintainer', via: 'github-approve', at: null, fingerprint: 'github-approve:maintainer:' };
     writeFileSync(join(work, 'state.json'), JSON.stringify({ version: 1, input, phase: 'prepared', warnings: [], errors: [],
-      context: { url: 'https://github.com/o/r/pull/7', evidence: { head: SHA, base: SHA, diffHash: 'd1' }, baseRefName: 'main', protectedFiles: true },
+      context: { url: 'https://github.com/xindong/mivo-canvas-plugin/pull/7', evidence: { head: SHA, base: SHA, diffHash: 'd1' }, baseRefName: 'main', protectedFiles: true },
       protectedApproval, ...(taskIssue ? { taskIssue } : {}) }));
     const r = spawnSync(process.execPath, [REVIEW, 'publish'], { env: { ...process.env, MIVO_REVIEW_WORK: work }, encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr);
@@ -30,8 +30,8 @@ function run(taskIssue) {
 const verdict = (result) => ({ outcome: result.outcome, reason: result.reason, reviewed: result.reviewed, reviewClean: result.reviewClean, merged: result.merged });
 
 test('有摘要时结果包带 mivo.taskIssue,结论与不读任务 issue 时相同', () => {
-  const summary = { ref: 'o/r#12', digest: 'a'.repeat(64), trust: 'plan', scList: [{ sc: 'SC1', layer: 'unit' }],
-    parent: { ref: 'o/r#100', via: 'api', trust: 'plan', digest: 'c'.repeat(64) }, baseRef: 'main', status: 'read', truncated: [] };
+  const summary = { ref: 'xindong/mivo-canvas-plugin#12', digest: 'a'.repeat(64), trust: 'plan', scList: [{ sc: 'SC1', layer: 'unit' }],
+    parent: { ref: 'xindong/mivo-canvas-plugin#100', via: 'api', trust: 'plan', digest: 'c'.repeat(64) }, baseRef: 'main', status: 'read', truncated: [] };
   const without = run(null);
   const withIssue = run({ mode: 'observe', file: '/x/task-issue.json', summary });
   assert.equal('taskIssue' in without.mivo, false);

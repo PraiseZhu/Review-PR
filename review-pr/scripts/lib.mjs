@@ -17,6 +17,8 @@ import { join, dirname, resolve, relative, sep, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { atomicWriteJson, parseApiJson, parseScriptResult } from './runtime-io.mjs';
+import { readRepoProfile } from './repo-profile.mjs';
+export { readRepoProfile, profileBodyLines } from './repo-profile.mjs';
 import { readRouteConfig, decideReadRoute, appReadEnv, shouldFallbackToUser, recordRoute } from './gh-read-route.mjs';
 import {
   normalizeReviewActor, validateViewerLogin, parseViewerAliases, createReviewIdentity,
@@ -113,10 +115,13 @@ export function releaseLockOwned(token) {
   return { released: true, alreadyAbsent: false, notOwner: false };
 }
 
-/** 读取 Skill 私有规则；允许安装方用环境变量覆盖配置文件。 */
+
+/** 读取 Skill 私有规则；没有目标仓绑定时保留交互式 skill 的通用配置。 */
 export function loadRules() {
+  const profile = process.env.REVIEW_PR_TARGET_REPO ? readRepoProfile(process.env.REVIEW_PR_TARGET_REPO) : null;
   const rulesFile = resolve(
-    process.env.REVIEW_PR_RULES_FILE || join(SKILL_ROOT, 'config', 'pr-rules.json'),
+    ((!profile || profile.allowOverrides) && process.env.REVIEW_PR_RULES_FILE)
+      || (profile ? join(SKILL_ROOT, '..', profile.rulesFile) : join(SKILL_ROOT, 'config', 'pr-rules.json')),
   );
   const rules = JSON.parse(readFileSync(rulesFile, 'utf8'));
   const legacyKeys = ['maintainers', 'approvalExemptAuthors'].filter((key) =>
@@ -131,7 +136,31 @@ export function loadRules() {
   rules.reviewerApps = normalizeReviewerApps(rules.reviewerApps);
   // [MIVO-PATCH bot-author-alias] bot 作者 → 它代表的维护者。只在判断 PR 作者时由调用方显式传入,缺省 {},旧配置行为不变。
   rules.botAuthorAliases = Object.fromEntries(normalizeBotAuthorAliases(rules.botAuthorAliases));
+  if (profile) {
+    rules.externalLabels = profile.externalLabels;
+    rules.handoffScopes = profile.handoffScopes;
+    rules.handoffDir = profile.paths?.handoffDir;
+  }
   return rules;
+}
+
+
+// 与目标仓 scripts/ci/collaboration-policy.mjs 的 declaredScope 同口径：去掉 HTML 注释，围栏里的标题不算段落；
+// 围栏、引用和缩进里的正文算段落内容（只贴命令块的「验证」段在目标仓 CI 能过，这里也不能判缺段落）。
+export function profileFormatSections(body, headings) {
+  const sections = new Map();
+  let fence, current;
+  for (const line of String(body ?? '').replace(/<!--[\s\S]*?(?:-->|$)/g, '').split(/\r?\n/)) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (marker && (!fence || (marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()))) {
+      fence = fence ? null : marker[1];
+      continue;
+    }
+    const heading = !fence && /^## (.+?)\s*$/.exec(line);
+    if (heading) { current = heading[1]; sections.set(current, false); }
+    else if (current && line.trim()) sections.set(current, true);
+  }
+  return Object.fromEntries(headings.map((heading) => [heading, sections.get(heading) === true]));
 }
 
 /**
@@ -274,7 +303,9 @@ export function parseMaintainerTeamFromCodeowners(codeowners, { repoOwner = '' }
 // [MIVO-PATCH maintainer-allowlist] maintainerSource=allowlist 的权限材料：不读 CODEOWNERS，
 // 只认 maintainerAllowlist，且每个成员必须对仓库有 write/maintain/admin 权限。
 export const MAINTAINER_SOURCE_ALLOWLIST = 'allowlist';
+export const MAINTAINER_SOURCE_REPO_ADMINS = 'repo-admins';
 const isAllowlistAuthority = (authority) => authority?.source === MAINTAINER_SOURCE_ALLOWLIST;
+const isRepoAdminAuthority = (authority) => authority?.source === MAINTAINER_SOURCE_REPO_ADMINS;
 
 function computeAllowlistAuthorityDigest(authority) {
   const version = Number(authority?.version);
@@ -299,6 +330,16 @@ function computeAllowlistAuthorityDigest(authority) {
 
 /** 有效审批权限的稳定指纹；不把抓取时间或无关的默认分支提交纳入。 */
 export function computeMaintainerAuthorityDigest(authority) {
+  if (isRepoAdminAuthority(authority)) {
+    const { version, repository, source, members, permissionReadError } = authority;
+    if (version !== MAINTAINER_AUTHORITY_VERSION || !repository || !Array.isArray(members) ||
+        authority.teamMembers?.length !== 0 || authority.allowlistedMembers?.length !== 0 ||
+        (permissionReadError && members.length > 0)) {
+      throw authorityError('仓库 admin 权限材料不完整，无法计算 digest');
+    }
+    const canonical = JSON.stringify({ version, repository: repository.toLowerCase(), source, members, permissionReadFailed: Boolean(permissionReadError) });
+    return 'sha256:' + createHash('sha256').update(canonical).digest('hex');
+  }
   if (isAllowlistAuthority(authority)) return computeAllowlistAuthorityDigest(authority);
   const version = Number(authority?.version);
   const repository = String(authority?.repository ?? '').trim().toLowerCase();
@@ -395,15 +436,38 @@ function fetchTeamRepositoryPermission({
   throw authorityError(`Team ${teamHandle} 对 ${repository} 没有可验证的 write/maintain/admin 权限`);
 }
 
-function fetchPaginatedRestItems(endpoint, { ghFn = gh, fields = [] } = {}) {
+function fetchPaginatedRestItems(endpoint, { ghFn = gh, fields = [], options = {} } = {}) {
   const args = ['api', '--method', 'GET', '--paginate', '--slurp', endpoint];
   for (const [key, value] of fields) args.push('-f', `${key}=${value}`);
-  const result = ghFn(args, { allowFail: true, timeoutMs: 30_000 });
+  const result = ghFn(args, { allowFail: true, timeoutMs: 30_000, ...options });
   const pages = parseJsonResult(result, `GitHub 分页读取 ${endpoint}`);
   if (!Array.isArray(pages) || pages.some((page) => !Array.isArray(page))) {
     throw authorityError(`GitHub 分页读取 ${endpoint} 的结果形状异常`);
   }
   return pages.flat();
+}
+
+function fetchRepoAdminAuthority({ repository, base, fetchedAt, ghFn }) {
+  let members = [];
+  let permissionReadError;
+  try {
+    const collaborators = fetchPaginatedRestItems('repos/' + repository + '/collaborators', {
+      ghFn, fields: [['affiliation', 'all'], ['permission', 'admin'], ['per_page', '100']], options: identityTokenOptions(),
+    });
+    if (collaborators.some((user) => typeof user?.login !== 'string' || !/^[a-z0-9][a-z0-9-]{0,38}(?:\[bot\])?$/i.test(user.login) ||
+        typeof user?.permissions?.admin !== 'boolean' || typeof user?.type !== 'string')) {
+      throw authorityError('仓库 admin 列表含无法核实的账号或权限');
+    }
+    members = normalizeLoginList(collaborators.filter((user) => user.type === 'User' && user.permissions.admin).map((user) => user.login)).sort();
+  } catch (error) {
+    permissionReadError = '读取 ' + repository + ' 的 admin 权限失败，按非维护者处理：' + String(error?.message ?? error).slice(0, 200);
+  }
+  const authority = {
+    version: MAINTAINER_AUTHORITY_VERSION, repository, source: MAINTAINER_SOURCE_REPO_ADMINS, fetchedAt, base,
+    codeowners: { path: null, teamHandle: null }, teamMembers: [], teamMemberCount: 0, allowlistedMembers: [], allowlistedMemberCount: 0,
+    members, memberCount: members.length, ...(permissionReadError ? { permissionReadError } : {}),
+  };
+  return { ...authority, digest: computeMaintainerAuthorityDigest(authority) };
 }
 
 /**
@@ -443,6 +507,9 @@ export function fetchMaintainerAuthority({
     throw authorityError(`仓库 ${repository} 默认分支 commit SHA 无效`);
   }
 
+  if (maintainerSource === MAINTAINER_SOURCE_REPO_ADMINS) {
+    return fetchRepoAdminAuthority({ repository, base: { ref: baseRef, sha: baseSha }, fetchedAt: nowIso, ghFn });
+  }
   // [MIVO-PATCH maintainer-allowlist] 只认白名单，逐个核实仓库权限；任何一人核不实就从严停止。
   if (maintainerSource === MAINTAINER_SOURCE_ALLOWLIST) {
     const allowlistedMembers = normalizeMaintainerAllowlist(maintainerAllowlist);
@@ -644,10 +711,11 @@ export function validateMaintainerAuthoritySnapshot(snapshot, {
   if (!lockToken || snapshot.runToken !== lockToken) throw authorityError('维护者快照不属于当前 review 锁');
   // [MIVO-PATCH maintainer-allowlist] 白名单来源没有 Team 成员，白名单本身必须非空。
   const allowlistSource = isAllowlistAuthority(snapshot);
+  const repoAdminSource = isRepoAdminAuthority(snapshot);
   const lists = [
-    ['Team 成员', snapshot.teamMembers, !allowlistSource],
+    ['Team 成员', snapshot.teamMembers, !allowlistSource && !repoAdminSource],
     ['补充白名单', snapshot.allowlistedMembers, allowlistSource],
-    ['最终成员', snapshot.members, true],
+    ['最终成员', snapshot.members, !repoAdminSource],
   ];
   for (const [label, value, mustBeNonEmpty] of lists) {
     const normalized = normalizeLoginList(value).sort();
@@ -658,7 +726,7 @@ export function validateMaintainerAuthoritySnapshot(snapshot, {
       throw authorityError(`维护者快照${label}必须${mustBeNonEmpty ? '是非空、' : ''}去重、排序的小写 login`);
     }
   }
-  const expectedMembers = normalizeLoginList([...snapshot.teamMembers, ...snapshot.allowlistedMembers]).sort();
+  const expectedMembers = repoAdminSource ? snapshot.members : normalizeLoginList([...snapshot.teamMembers, ...snapshot.allowlistedMembers]).sort();
   if (
     expectedMembers.length !== snapshot.members.length ||
     expectedMembers.some((member, index) => member !== snapshot.members[index])
@@ -747,6 +815,7 @@ export function evaluateMaintainerApprovalPolicy({ authorLogin = '', viewerLogin
     (author === viewer || Boolean(reviewerIdentity) && isReviewIdentity(authorLogin, reviewerIdentity));
   const authoritySource = (login, isMaintainer) => {
     if (!isMaintainer) return null;
+    if (isRepoAdminAuthority(authority)) return MAINTAINER_SOURCE_REPO_ADMINS;
     if (teamMembers.has(login)) return 'codeowners-root-team';
     if (allowlistedMembers.has(login)) return 'maintainer-allowlist';
     return 'combined-maintainer-authority';
@@ -783,6 +852,8 @@ export function evaluateApprovalExemption({ authorLogin = '', authority = null, 
     reason: exempt
       ? policy.authorActsAs
         ? `作者 ${policy.author} 按 botAuthorAliases 代表维护者 ${policy.authorActsAs}，与其本人作者同权，免另一位维护者独立 Approve`
+        : policy.authorAuthoritySource === MAINTAINER_SOURCE_REPO_ADMINS
+        ? '作者 ' + policy.author + ' 是目标仓 admin，免另一位维护者独立 Approve'
         : (policy.authorAuthoritySource === 'maintainer-allowlist'
         ? `作者 ${policy.author} 在 maintainerAllowlist 补充白名单中，按 2026-10-21 维护者决定免另一位维护者独立 Approve`
         : `作者 ${policy.author} 是 ${policy.teamHandle ?? '维护者 Team'} 当前成员，按 2026-10-21 维护者决定免另一位维护者独立 Approve`)
@@ -1141,6 +1212,32 @@ export function fetchRestPages(endpoint, { ghFn = gh, timeoutMs = 30_000 } = {})
 /** [MIVO-PATCH reviewer-app] 评论是不是 Bot 写的:只认带类型的来源(REST user.type / GraphQL __typename)或 login 的 [bot] 后缀;裸 login 无类型认不出。 */
 export function isBotComment(comment) {
   return Boolean(normalizeReviewActor(reviewRecordActor(comment))?.isBot);
+}
+
+const ISSUE_COMMENTS_PAGE_QUERY = `
+  query($owner:String!,$repo:String!,$num:Int!,$cursor:String){
+    repository(owner:$owner,name:$repo){
+      issue(number:$num){
+        comments(first:100,after:$cursor){
+          totalCount
+          pageInfo{ hasNextPage endCursor }
+          nodes{ body createdAt updatedAt url isMinimized author{ login __typename } }
+        }
+      }
+    }
+  }`;
+
+export function fetchDiscussionIssueComments(slug, issueNumber, options = {}) {
+  const [owner, repo] = slug.split('/');
+  const comments = fetchGraphqlConnection(ISSUE_COMMENTS_PAGE_QUERY, { owner, repo, num: Number(issueNumber) }, (data) => {
+    const connection = data?.repository?.issue?.comments;
+    if (!Number.isInteger(connection?.totalCount)) throw new Error('确认 issue 评论缺少 totalCount');
+    return connection;
+  }, options);
+  if (comments.some((comment) => typeof comment.isMinimized !== 'boolean')) {
+    throw new Error('确认 issue 评论缺少 isMinimized');
+  }
+  return comments;
 }
 
 /**
@@ -3065,11 +3162,12 @@ export const DISPLAY_LARGE_DIFF_LINES_DEFAULT = 800;
 export function loadDisplayLabelConfig(rules = {}) {
   const cfg = rules.statusLabels ?? {};
   const overrides = cfg.labels ?? {};
+  const external = new Set(rules.externalLabels ?? []);
   const registry = {};
   const disabled = [];
   for (const [name, base] of Object.entries(DISPLAY_LABELS)) {
     const o = overrides[name] ?? {};
-    if (o.enabled === false) { disabled.push(name); continue; }
+    if (o.enabled === false || external.has(name)) { disabled.push(name); continue; }
     registry[name] = {
       group: base.group,
       color: (o.color ?? base.color).replace(/^#/, ''),
@@ -3852,6 +3950,15 @@ export function isProductSignoffEnabled(rules = loadRules()) {
   return rules.signoffGate?.product?.enabled !== false;
 }
 
+export function shouldTriggerProductSignoff({ type, touchesUi, uiPathFiles = [], authorIsMaintainer }, rules = loadRules()) {
+  if (!isProductSignoffEnabled(rules)) return false;
+  if (rules.signoffGate?.product?.trigger === 'ui-paths') {
+    const hasUi = touchesUi ?? uiPathFiles.some((path) => !path.toLowerCase().endsWith('.d.ts') && !isUiTestPath(path));
+    return !authorIsMaintainer && Boolean(hasUi);
+  }
+  return type === 'feat' || touchesUi;
+}
+
 export function isUiEvidenceRequired({ uiEvidenceMissing, authorExempt, authorIsAdmin = false, declaredNotApplicable = false }, rules = loadRules()) {
   if (!uiEvidenceMissing) return false;
   // 作者在「效果展示」写明「不涉及」(没有界面变化)也算过;是否属实由服务器审查判。
@@ -3973,8 +4080,8 @@ export function selectStandingViewerHumanChangesRequest(reviews, viewerLogin) {
  * [MIVO-PATCH handoff-lines] PR 的改动行数,不算本 PR 自己的交接文件(docs/pr/<PR号>/ 下的 review.md、qa.md)。
  * 每个 PR 必交的文档不应把 PR 推进「超大 diff(≥ anyTypeDiffLines)」的维护者确认门;别的 PR 的交接目录照常计数。
  */
-export function countDiffLines(files, pr) {
-  const prefix = `docs/pr/${String(pr)}/`;
+export function countDiffLines(files, pr, handoffDir = 'docs/pr/') {
+  const prefix = handoffDir + String(pr) + '/';
   return (files ?? []).filter((f) => !String(f?.path ?? '').startsWith(prefix))
     .reduce((sum, f) => sum + (f.additions ?? 0) + (f.deletions ?? 0), 0);
 }
@@ -4040,7 +4147,7 @@ export function isExplicitSlackConsent(message, consentLine = '同意放行') {
  */
 export function selectTrustedSlackReleases({
   comments = [], syncBots = [], maintainers = [], authorLogin = '', consentLine = '同意放行',
-  prCreatedAt = null,
+  prCreatedAt = null, requireBotActor = false,
 } = {}) {
   const bots = new Set(normalizeLoginList(syncBots).map((login) => login.replace(/\[bot\]$/, '')));
   const members = new Set(normalizeLoginList(maintainers));
@@ -4053,7 +4160,7 @@ export function selectTrustedSlackReleases({
     if (!parsed) continue;
     const at = comment?.createdAt ?? null;
     const by = parsed.login.toLowerCase();
-    const reason = !bots.has(poster) ? 'poster-not-sync-bot'
+    const reason = !bots.has(poster) || (requireBotActor && (!isBotComment(comment) || comment?.isMinimized === true)) ? 'poster-not-sync-bot'
       : !members.has(by) ? 'signer-not-maintainer'
         : by === author ? 'signer-is-author'
           : !isExplicitSlackConsent(parsed.message, consentLine) ? 'not-explicit-consent'
@@ -4083,7 +4190,7 @@ const AUTOMATED_ISSUE_COMMENT_RE = /<!--\s*(?:review-pr:|mivo-|slack-inbound\b)/
  */
 export function selectTrustedIssueCommentReleases({
   comments = [], maintainers = [], authorLogin = '', consentLine = '同意放行',
-  prCreatedAt = null,
+  prCreatedAt = null, requireHumanActor = false,
 } = {}) {
   const members = new Set(normalizeLoginList(maintainers));
   const author = String(authorLogin ?? '').trim().toLowerCase();
@@ -4092,6 +4199,7 @@ export function selectTrustedIssueCommentReleases({
   for (const comment of comments ?? []) {
     const by = String(comment?.author?.login ?? comment?.author ?? '').trim().toLowerCase();
     if (!by || !members.has(by)) continue;
+    if (requireHumanActor && isBotComment(comment)) continue;
     if (comment?.isMinimized === true) continue;
     const body = String(comment?.body ?? '');
     if (AUTOMATED_ISSUE_COMMENT_RE.test(body)) continue;
@@ -4142,7 +4250,7 @@ export function parseSignoffIssueFooterPr(body) {
  */
 export function selectDiscussionIssueReleases({
   issue = {}, pr, syncBots = [], maintainers = [], authorLogin = '', consentLine = '同意放行',
-  slackEnabled = false, commentEnabled = false, prCreatedAt = null,
+  slackEnabled = false, commentEnabled = false, prCreatedAt = null, repoAdminSource = false,
 } = {}) {
   const mode = parseSignoffMode(issue?.body);
   const titleBound = new RegExp(`^维护者确认 · PR #${Number(pr)}(?!\\d)`).test(String(issue?.title ?? ''));
@@ -4153,12 +4261,12 @@ export function selectDiscussionIssueReleases({
   };
   if (releaseUntrusted) return out;
   if (slackEnabled) {
-    const slack = selectTrustedSlackReleases({ comments: issue.comments ?? [], syncBots, maintainers, authorLogin, consentLine, prCreatedAt });
+    const slack = selectTrustedSlackReleases({ comments: issue.comments ?? [], syncBots, maintainers, authorLogin, consentLine, prCreatedAt, requireBotActor: repoAdminSource });
     out.slackRelease = slack.release;
     out.slackReleaseRejected = slack.rejected;
   }
   if (commentEnabled) {
-    const typed = selectTrustedIssueCommentReleases({ comments: issue.comments ?? [], maintainers, authorLogin, consentLine, prCreatedAt });
+    const typed = selectTrustedIssueCommentReleases({ comments: issue.comments ?? [], maintainers, authorLogin, consentLine, prCreatedAt, requireHumanActor: repoAdminSource });
     out.issueCommentRelease = typed.release;
     out.issueCommentReleaseRejected = typed.rejected;
   }

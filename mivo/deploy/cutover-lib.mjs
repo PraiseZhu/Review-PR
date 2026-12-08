@@ -2,10 +2,8 @@
 // GitHub 设置与 Mini 本机核对、切换当天的命令清单。只做判断和拼文字,不读网络、不写文件;离线测试覆盖。
 import { REPO_RE } from '../lib/common.mjs';
 import { toRuleMapPlan, matchesRulePath } from '../lib/prompt.mjs';
-import { HANDOFF_WORKFLOW_PATH } from '../lib/handoff.mjs';
-import { PRODUCT_RULES_DIR } from '../lib/product-rules.mjs';
-import { CHECK_WORKFLOW } from '../lib/model-switch.mjs';
-import { WF_PATH, RULES_PATH } from './tuple-lib.mjs';
+import { LEGACY_PROFILE, ownsLabel } from '../lib/repo-profile.mjs';
+import { WF_PATH } from './tuple-lib.mjs';
 
 export const KINDS = ['transfer', 'fresh'];
 const BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
@@ -62,19 +60,21 @@ const PR_RULES_FIELDS = [
   ['ciIgnoreWorkflows.paths', 'exact'],
 ];
 // 审查机代码里写死的 Mivo 仓内文件(改名或搬走就有功能失效),来源写在 why。
-export const REQUIRED_FILES = [
-  { path: WF_PATH, why: '服务器审查入口;换版本预检要求它登记且 active' },
-  { path: RULES_PATH, why: '换版本预检要求可读' },
-  { path: HANDOFF_WORKFLOW_PATH, why: '作者交接检查 pr-handoff-gate(lib/handoff.mjs)' },
-  { path: `.github/workflows/${CHECK_WORKFLOW}`, why: '换模型验证(models/switch.mjs 派发)' },
-  { path: '.github/workflows/review-watchdog.yml', why: '前置审查心跳的看门狗' },
-  { path: '.github/workflows/ci.yml', why: '任务书「CI 已覆盖」一节引用(lib/focus.mjs)' },
-  { path: 'docs/pr/README.md', why: '打回文案引用(lib/gates.mjs)' },
-  { path: 'scripts/pr-handoff/check.mjs', why: '打回文案引用(lib/gates.mjs)' },
-];
-export const REQUIRED_DIRS = [
-  { prefix: PRODUCT_RULES_DIR, why: '产品规则(lib/product-rules.mjs)' },
-];
+export function requiredFiles(paths) {
+  return [
+    [paths.reviewWorkflow, '服务器审查入口;换版本预检要求它登记且 active'],
+    [paths.repoRules, '换版本预检要求可读'],
+    [paths.handoffWorkflow, '作者交接检查 pr-handoff-gate(lib/handoff.mjs)'],
+    [paths.modelWorkflow, '换模型验证(models/switch.mjs 派发)'],
+    [paths.watchdogWorkflow, '前置审查心跳的看门狗'],
+    [paths.ciWorkflow, '任务书「CI 已覆盖」一节引用(lib/focus.mjs)'],
+    [paths.handoffReadme, '打回文案引用(lib/gates.mjs)'],
+    [paths.handoffCheck, '打回文案引用(lib/gates.mjs)'],
+    [paths.handoffGate, '作者交接 workflow 的校验入口'],
+    [paths.watchdogCheck, '前置审查看门狗 workflow 的校验入口'],
+  ].filter(([path]) => path).map(([path, why]) => ({ path, why }));
+}
+export const REQUIRED_FILES = requiredFiles(LEGACY_PROFILE.paths);
 
 const pick = (obj, dotted) => dotted.split('.').reduce((value, key) => (value && typeof value === 'object' ? value[key] : undefined), obj);
 const stringList = (value) => (Array.isArray(value) ? value.filter((item) => typeof item === 'string' && item) : []);
@@ -84,7 +84,7 @@ const stringList = (value) => (Array.isArray(value) ? value.filter((item) => typ
  * ruleMap 是 review-pr/references/rule-map.md 原文。unclassified 列出 pr-rules.json 里名字以 paths 结尾、
  * 这里没登记匹配方式的非空数组:新加的路径字段要先在 PR_RULES_FIELDS 登记,否则漂移检查会漏掉它。
  */
-export function toPathRules({ prRules, features, ruleMap }) {
+export function toPathRules({ prRules, features, ruleMap, paths = LEGACY_PROFILE.paths }) {
   const rules = [];
   for (const [field, kind] of PR_RULES_FIELDS) {
     for (const pattern of stringList(pick(prRules, field))) rules.push({ source: `pr-rules.json ${field}`, kind, pattern });
@@ -111,8 +111,8 @@ export function toPathRules({ prRules, features, ruleMap }) {
     for (const pattern of row.patterns) rules.push({ source: 'rule-map.md 按改动路径(命中路径)', kind: 'rule-map', pattern });
     for (const path of row.files) rules.push({ source: 'rule-map.md 按改动路径(必读规则)', kind: 'exact', pattern: path });
   }
-  for (const { path, why } of REQUIRED_FILES) rules.push({ source: `审查机代码:${why}`, kind: 'exact', pattern: path });
-  for (const { prefix, why } of REQUIRED_DIRS) rules.push({ source: `审查机代码:${why}`, kind: 'prefix', pattern: prefix });
+  for (const { path, why } of requiredFiles(paths)) rules.push({ source: `审查机代码:${why}`, kind: 'exact', pattern: path });
+  rules.push({ source: '审查机代码:产品规则(lib/product-rules.mjs)', kind: 'prefix', pattern: paths.productRulesDir });
   // 同一条规则来自多处时只核一次,来源合并写
   const merged = new Map();
   for (const rule of rules) {
@@ -156,9 +156,9 @@ export function toCommandCheck(command) {
  * 规则在旧仓命中、新仓一个都不命中 = drift(新仓目录结构变了,这条规则会悄悄失效);两边都不命中 = absent(本来就是防将来出现的规则);
  * 新仓有命中 = ok。审查机代码写死的文件新仓没有 = missing(不管旧仓)。
  */
-export function toDriftReport({ rules, unclassified = [], ciCovered = [], old: oldTree, new: newTree }) {
+export function toDriftReport({ rules, unclassified = [], ciCovered = [], old: oldTree, new: newTree, paths = LEGACY_PROFILE.paths, optionalPaths = null }) {
   const items = [];
-  const required = new Set([...REQUIRED_FILES.map((f) => f.path), ...REQUIRED_DIRS.map((d) => d.prefix)]);
+  const required = new Set([...requiredFiles(paths).map((f) => f.path), paths.productRulesDir]);
   for (const rule of rules) {
     let match;
     try { match = toPathMatcher(rule); } catch (error) {
@@ -169,7 +169,7 @@ export function toDriftReport({ rules, unclassified = [], ciCovered = [], old: o
     const newCount = newTree.files.filter(match).length;
     const status = newCount > 0 ? 'ok'
       : required.has(rule.pattern) ? 'missing'
-        : oldCount > 0 ? 'drift' : 'absent';
+        : oldCount > 0 || (optionalPaths && !optionalPaths.includes(rule.pattern)) ? 'drift' : 'absent';
     items.push({ area: '路径规则', ...rule, oldCount, newCount, status });
   }
   for (const field of unclassified) {
@@ -302,7 +302,7 @@ function toBranchRulesItems(area, oldRules, newRules) {
  * secrets / orgSecrets / environments / labels / oldLabels / rulesets / oldRulesets 名字数组;runners [{status, labels}];
  * oldBranchRules / newBranchRules 两边默认分支上实际生效的规则 [{type, parameters}]。
  */
-export function toSettingsReport(manifest, reads) {
+export function toSettingsReport(manifest, reads, profile = LEGACY_PROFILE) {
   const items = [];
   const area = '新仓 GitHub 设置';
   const { repo, workflow, oldVariables, newVariables, secrets, orgSecrets, environments, labels, oldLabels, rulesets, oldRulesets, oldBranchRules, newBranchRules, runners } = reads;
@@ -346,7 +346,7 @@ export function toSettingsReport(manifest, reads) {
   names('组织 secrets(本仓可见)', orgSecrets, REQUIRED_ORG_SECRETS);
   names('环境', environments, REQUIRED_ENVIRONMENTS);
   if (!oldLabels.ok) items.push(unknownItem(area, '旧仓 label(对照基准)', oldLabels));
-  else names('label(按旧仓对照)', labels, [...oldLabels.value].sort());
+  else names('label(按旧仓对照)', labels, oldLabels.value.filter((label) => ownsLabel(profile, label)).sort());
   if (!oldRulesets.ok) items.push(unknownItem(area, '旧仓规则集(对照基准)', oldRulesets));
   else names('规则集(含组织级,按旧仓对照)', rulesets, [...oldRulesets.value].sort());
   items.push(...toBranchRulesItems(area, oldBranchRules, newBranchRules));

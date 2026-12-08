@@ -1,0 +1,4 @@
+{
+  "extends": "xindong/mivo-canvas-plugin",
+  "rulesFile": "mivo/config/sandbox-pr-rules.json"
+}

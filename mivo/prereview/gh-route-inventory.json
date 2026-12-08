@@ -18,7 +18,8 @@
  },
  "routingContext": {
   "repos": [
-   "xindong/mivo-canvas-plugin"
+   "xindong/mivo-canvas-plugin",
+   "xindong/cindy-mivo-plugin"
   ],
   "routes": {
    "adminRead": true,
@@ -98,11 +99,11 @@
    ]
   },
   {
-   "id": "handoff.ghFn.b6fa31bdb9",
+   "id": "handoff.ghFn.674277cbc8",
    "source": {
     "file": "mivo/lib/handoff.mjs",
     "callee": "ghFn",
-    "sig": "b6fa31bdb9",
+    "sig": "674277cbc8",
     "count": 1
    },
    "flows": [
@@ -123,11 +124,11 @@
    ]
   },
   {
-   "id": "handoff.ghFn.71bc10388e",
+   "id": "handoff.ghFn.4f8765aff1",
    "source": {
     "file": "mivo/lib/handoff.mjs",
     "callee": "ghFn",
-    "sig": "71bc10388e",
+    "sig": "4f8765aff1",
     "count": 1
    },
    "flows": [
@@ -148,11 +149,11 @@
    ]
   },
   {
-   "id": "handoff.ghFn.45d50833eb",
+   "id": "handoff.ghFn.e54f30740e",
    "source": {
     "file": "mivo/lib/handoff.mjs",
     "callee": "ghFn",
-    "sig": "45d50833eb",
+    "sig": "e54f30740e",
     "count": 1
    },
    "flows": [
@@ -670,11 +671,11 @@
    }
   },
   {
-   "id": "round.ghRead.20dcbf0a75",
+   "id": "round.ghRead.bc9407e4a5",
    "source": {
     "file": "mivo/prereview/round.mjs",
     "callee": "ghRead",
-    "sig": "20dcbf0a75",
+    "sig": "bc9407e4a5",
     "count": 1
    },
    "flows": [
@@ -725,11 +726,11 @@
    ]
   },
   {
-   "id": "round.ghRead.446b93e8b3",
+   "id": "round.ghRead.219fc8d88c",
    "source": {
     "file": "mivo/prereview/round.mjs",
     "callee": "ghRead",
-    "sig": "446b93e8b3",
+    "sig": "219fc8d88c",
     "count": 1
    },
    "flows": [
@@ -824,11 +825,11 @@
    ]
   },
   {
-   "id": "round.run_gh.c6319d7e15",
+   "id": "round.run_gh.da4e5c279a",
    "source": {
     "file": "mivo/prereview/round.mjs",
     "callee": "run:gh",
-    "sig": "c6319d7e15",
+    "sig": "da4e5c279a",
     "count": 1
    },
    "flows": [
@@ -839,11 +840,11 @@
    }
   },
   {
-   "id": "round.run_gh.0497c184ab",
+   "id": "round.run_gh.e6843a7962",
    "source": {
     "file": "mivo/prereview/round.mjs",
     "callee": "run:gh",
-    "sig": "0497c184ab",
+    "sig": "e6843a7962",
     "count": 1
    },
    "flows": [
@@ -866,11 +867,11 @@
    ]
   },
   {
-   "id": "round.run_gh.59398a57ea",
+   "id": "round.run_gh.7a016d5666",
    "source": {
     "file": "mivo/prereview/round.mjs",
     "callee": "run:gh",
-    "sig": "59398a57ea",
+    "sig": "7a016d5666",
     "count": 1
    },
    "flows": [
@@ -893,11 +894,11 @@
    ]
   },
   {
-   "id": "round.run_gh.742e21c7f4",
+   "id": "round.run_gh.cd554b4611",
    "source": {
     "file": "mivo/prereview/round.mjs",
     "callee": "run:gh",
-    "sig": "742e21c7f4",
+    "sig": "cd554b4611",
     "count": 1
    },
    "flows": [
@@ -918,11 +919,11 @@
    ]
   },
   {
-   "id": "round.run_gh.a707605965",
+   "id": "round.run_gh.851a93408d",
    "source": {
     "file": "mivo/prereview/round.mjs",
     "callee": "run:gh",
-    "sig": "a707605965",
+    "sig": "851a93408d",
     "count": 1
    },
    "flows": [
@@ -942,11 +943,11 @@
    ]
   },
   {
-   "id": "round.run_gh.6daafa4b76",
+   "id": "round.run_gh.2656d6cda9",
    "source": {
     "file": "mivo/prereview/round.mjs",
     "callee": "run:gh",
-    "sig": "6daafa4b76",
+    "sig": "2656d6cda9",
     "count": 1
    },
    "flows": [
@@ -966,11 +967,11 @@
    ]
   },
   {
-   "id": "round.run_gh.ac36c77317",
+   "id": "round.run_gh.8b66cb29f5",
    "source": {
     "file": "mivo/prereview/round.mjs",
     "callee": "run:gh",
-    "sig": "ac36c77317",
+    "sig": "8b66cb29f5",
     "count": 1
    },
    "flows": [
@@ -986,15 +987,29 @@
       "repos/xindong/mivo-canvas-plugin/issues/7/labels/review%3Amerge-ready"
      ],
      "expected": "app-write"
+    },
+    {
+     "name": "new-repo",
+     "argv": [
+      "api",
+      "--method",
+      "DELETE",
+      "repos/xindong/cindy-mivo-plugin/issues/7/labels/mivo-review%3Amerge-ready"
+     ],
+     "expected": "user",
+     "keep": {
+      "category": "write-not-allowlisted",
+      "reason": "xindong/mivo-canvas-plugin#1752 的 Mini 写白名单不含新仓的 mivo-review:merge-ready；迁移前需扩展 App 路由。"
+     }
     }
    ]
   },
   {
-   "id": "round.run_gh.ff1da62fed",
+   "id": "round.run_gh.642627cf81",
    "source": {
     "file": "mivo/prereview/round.mjs",
     "callee": "run:gh",
-    "sig": "ff1da62fed",
+    "sig": "642627cf81",
     "count": 1
    },
    "flows": [
@@ -1010,15 +1025,29 @@
       "repos/xindong/mivo-canvas-plugin/issues/7/labels/review%3Amerge-ready"
      ],
      "expected": "app-write"
+    },
+    {
+     "name": "new-repo",
+     "argv": [
+      "api",
+      "--method",
+      "DELETE",
+      "repos/xindong/cindy-mivo-plugin/issues/7/labels/mivo-review%3Amerge-ready"
+     ],
+     "expected": "user",
+     "keep": {
+      "category": "write-not-allowlisted",
+      "reason": "xindong/mivo-canvas-plugin#1752 的 Mini 写白名单不含新仓的 mivo-review:merge-ready；迁移前需扩展 App 路由。"
+     }
     }
    ]
   },
   {
-   "id": "round.run_gh.80c034b02c",
+   "id": "round.run_gh.ea777566b5",
    "source": {
     "file": "mivo/prereview/round.mjs",
     "callee": "run:gh",
-    "sig": "80c034b02c",
+    "sig": "ea777566b5",
     "count": 1
    },
    "flows": [
@@ -1043,11 +1072,11 @@
    ]
   },
   {
-   "id": "round.run_gh.db70b66f3a",
+   "id": "round.run_gh.069daae012",
    "source": {
     "file": "mivo/prereview/round.mjs",
     "callee": "run:gh",
-    "sig": "db70b66f3a",
+    "sig": "069daae012",
     "count": 1
    },
    "flows": [
@@ -1067,11 +1096,11 @@
    ]
   },
   {
-   "id": "round.run_gh.c8a886b421",
+   "id": "round.run_gh.c8e9f62d7e",
    "source": {
     "file": "mivo/prereview/round.mjs",
     "callee": "run:gh",
-    "sig": "c8a886b421",
+    "sig": "c8e9f62d7e",
     "count": 1
    },
    "flows": [
@@ -1094,11 +1123,11 @@
    ]
   },
   {
-   "id": "round.run_gh.b4c7c21a06",
+   "id": "round.run_gh.e585cf5213",
    "source": {
     "file": "mivo/prereview/round.mjs",
     "callee": "run:gh",
-    "sig": "b4c7c21a06",
+    "sig": "e585cf5213",
     "count": 1
    },
    "flows": [
@@ -1119,11 +1148,11 @@
    ]
   },
   {
-   "id": "round.run_gh.5783f881a1",
+   "id": "round.run_gh.23113b6dd8",
    "source": {
     "file": "mivo/prereview/round.mjs",
     "callee": "run:gh",
-    "sig": "5783f881a1",
+    "sig": "23113b6dd8",
     "count": 1
    },
    "flows": [
@@ -1143,11 +1172,11 @@
    ]
   },
   {
-   "id": "round.run_gh.17cd1b5419",
+   "id": "round.run_gh.ce4ad8c5f6",
    "source": {
     "file": "mivo/prereview/round.mjs",
     "callee": "run:gh",
-    "sig": "17cd1b5419",
+    "sig": "ce4ad8c5f6",
     "count": 1
    },
    "flows": [
@@ -1165,11 +1194,11 @@
    ]
   },
   {
-   "id": "round.run_gh.c421d6e733",
+   "id": "round.run_gh.05f3d99f8b",
    "source": {
     "file": "mivo/prereview/round.mjs",
     "callee": "run:gh",
-    "sig": "c421d6e733",
+    "sig": "05f3d99f8b",
     "count": 1
    },
    "flows": [
@@ -1789,11 +1818,11 @@
    ]
   },
   {
-   "id": "context.gh.c6cdf04ddf",
+   "id": "context.gh.6dee4551f9",
    "source": {
     "file": "review-pr/scripts/context.mjs",
     "callee": "gh",
-    "sig": "c6cdf04ddf",
+    "sig": "6dee4551f9",
     "count": 1
    },
    "flows": [
@@ -2401,11 +2430,11 @@
    ]
   },
   {
-   "id": "lib.ghFn.9425db062d",
+   "id": "lib.ghFn.fce46069f8",
    "source": {
     "file": "review-pr/scripts/lib.mjs",
     "callee": "ghFn",
-    "sig": "9425db062d",
+    "sig": "fce46069f8",
     "count": 1
    },
    "flows": [
@@ -2432,6 +2461,45 @@
      "keep": {
       "category": "unreachable-under-config",
       "reason": "Team 成员/权限读取只在 maintainerSource=team(CODEOWNERS 根 Team)时走;Mivo 配置固定为 allowlist"
+     }
+    }
+   ]
+  },
+  {
+   "id": "lib.fetchPaginatedRestItems.479b09764f",
+   "source": {
+    "file": "review-pr/scripts/lib.mjs",
+    "callee": "fetchPaginatedRestItems",
+    "sig": "479b09764f",
+    "count": 1
+   },
+   "flows": [
+    "mini",
+    "server"
+   ],
+   "cases": [
+    {
+     "name": "new-repo-admins",
+     "argv": [
+      "api",
+      "--method",
+      "GET",
+      "--paginate",
+      "--slurp",
+      "repos/xindong/cindy-mivo-plugin/collaborators",
+      "-f",
+      "affiliation=all",
+      "-f",
+      "permission=admin",
+      "-f",
+      "per_page=100"
+     ],
+     "expected": "user",
+     "serverRoute": "user",
+     "legacyServerRoute": "user",
+     "keep": {
+      "category": "repo-admin-list",
+      "reason": "服务器用 PraiseBuild 管理读令牌；Mini 新仓的管理端点需在迁移前配置 App 路由。"
      }
     }
    ]
@@ -2806,6 +2874,34 @@
       "-f",
       "per_page=100"
      ],
+     "expected": "app",
+     "serverRoute": "app",
+     "legacyServerRoute": "app"
+    }
+   ]
+  },
+  {
+   "id": "lib.fetchGraphqlConnection.1f0f80b43b",
+   "source": {
+    "file": "review-pr/scripts/lib.mjs",
+    "callee": "fetchGraphqlConnection",
+    "sig": "1f0f80b43b",
+    "count": 1
+   },
+   "flows": [
+    "mini",
+    "server"
+   ],
+   "cases": [
+    {
+     "name": "discussion-issue-comments",
+     "argv": [
+      "api",
+      "graphql",
+      "--input",
+      "-"
+     ],
+     "stdin": "{\"query\":\"query($owner:String!,$repo:String!,$num:Int!,$cursor:String){repository(owner:$owner,name:$repo){issue(number:$num){comments(first:100,after:$cursor){totalCount pageInfo{ hasNextPage endCursor } nodes{ body createdAt updatedAt url isMinimized author{ login __typename } }}}}}\",\"variables\":{\"owner\":\"xindong\",\"repo\":\"cindy-mivo-plugin\",\"num\":7}}",
      "expected": "app",
      "serverRoute": "app",
      "legacyServerRoute": "app"
@@ -4078,11 +4174,11 @@
    ]
   },
   {
-   "id": "pr-write-guard.api_gh.9059e977a1",
+   "id": "pr-write-guard.api_gh.1c1a1a05bb",
    "source": {
     "file": "review-pr/scripts/pr-write-guard.mjs",
     "callee": "api.gh",
-    "sig": "9059e977a1",
+    "sig": "1c1a1a05bb",
     "count": 1
    },
    "flows": [
@@ -4492,11 +4588,11 @@
    ]
   },
   {
-   "id": "request-changes-reviewed-pr.fetchRestPages.78144328c5",
+   "id": "request-changes-reviewed-pr.fetchRestPages.a1ed08d5e2",
    "source": {
     "file": "review-pr/scripts/request-changes-reviewed-pr.mjs",
     "callee": "fetchRestPages",
-    "sig": "78144328c5",
+    "sig": "a1ed08d5e2",
     "count": 1
    },
    "flows": [
@@ -4761,11 +4857,11 @@
    ]
   },
   {
-   "id": "signoff-hold.writeGh.0eaec470f5",
+   "id": "signoff-hold.writeGh.d28d1f97db",
    "source": {
     "file": "review-pr/scripts/signoff-hold.mjs",
     "callee": "writeGh",
-    "sig": "0eaec470f5",
+    "sig": "d28d1f97db",
     "count": 1
    },
    "flows": [
@@ -5224,11 +5320,11 @@
    ]
   },
   {
-   "id": "round.run_gh.78ae021d53",
+   "id": "round.run_gh.48e52ae37e",
    "source": {
     "file": "mivo/prereview/round.mjs",
     "callee": "run:gh",
-    "sig": "78ae021d53",
+    "sig": "48e52ae37e",
     "count": 1
    },
    "flows": [
@@ -5252,11 +5348,11 @@
    ]
   },
   {
-   "id": "round.run_gh.b9d5899445",
+   "id": "round.run_gh.f7c36df147",
    "source": {
     "file": "mivo/prereview/round.mjs",
     "callee": "run:gh",
-    "sig": "b9d5899445",
+    "sig": "f7c36df147",
     "count": 1
    },
    "flows": [
@@ -5309,11 +5405,11 @@
    ]
   },
   {
-   "id": "round.run_gh.67411ccd0e",
+   "id": "round.run_gh.4d39b2c59f",
    "source": {
     "file": "mivo/prereview/round.mjs",
     "callee": "run:gh",
-    "sig": "67411ccd0e",
+    "sig": "4d39b2c59f",
     "count": 1
    },
    "flows": [
@@ -5399,11 +5495,11 @@
    }
   },
   {
-   "id": "round.run_gh.20f02e75a2",
+   "id": "round.run_gh.291d250f11",
    "source": {
     "file": "mivo/prereview/round.mjs",
     "callee": "run:gh",
-    "sig": "20f02e75a2",
+    "sig": "291d250f11",
     "count": 1
    },
    "flows": [
@@ -5427,11 +5523,11 @@
    ]
   },
   {
-   "id": "round.run_gh.518ea3ce36",
+   "id": "round.run_gh.35529badad",
    "source": {
     "file": "mivo/prereview/round.mjs",
     "callee": "run:gh",
-    "sig": "518ea3ce36",
+    "sig": "35529badad",
     "count": 1
    },
    "flows": [

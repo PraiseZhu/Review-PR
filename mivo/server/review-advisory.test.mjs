@@ -39,10 +39,10 @@ function setup({ mode, pendingGates, findings = [] }) {
   for (const dir of ['input', 'out', 'repo']) mkdirSync(join(work, dir), { recursive: true });
   writeFileSync(join(work, 'input', 'context.json'), JSON.stringify({ pr: 7, meta: {} }));
   writeFileSync(join(work, 'input', 'pr.diff'), DIFF);
-  const input = { targetRepo: 'o/r', workflowRepo: 'o/r', pr: 7, head: SHA, base: SHA, tier: 'standard', prevRunId: '',
+  const input = { targetRepo: 'xindong/mivo-canvas-plugin', workflowRepo: 'xindong/mivo-canvas-plugin', pr: 7, head: SHA, base: SHA, tier: 'standard', prevRunId: '',
     roundId: 'round-12345678', attempt: 1, mode, action: 'review', skillSha: SHA, runId: '42', runUrl: '' };
   writeFileSync(join(work, 'state.json'), JSON.stringify({ version: 1, input, phase: 'prepared', tier: 'standard', warnings: [], errors: [],
-    context: { file: join(work, 'input', 'context.json'), diffFile: join(work, 'input', 'pr.diff'), url: 'https://github.com/o/r/pull/7',
+    context: { file: join(work, 'input', 'context.json'), diffFile: join(work, 'input', 'pr.diff'), url: 'https://github.com/xindong/mivo-canvas-plugin/pull/7',
       evidence: { head: SHA, base: SHA, baseRefName: 'main', diffHash: 'd1' }, baseRefName: 'main', viewerIsAuthor: false },
     current: { specDigest: 'spec-xyz', filePatchHashes: { 'src/a.ts': 'h' }, totalDiffLines: 1, triggerKinds: [] },
     scope: { mode: 'full', reason: '没有上一轮审查记录', files: ['src/a.ts'], previousFindings: [] }, checkRunId: 99, pendingGates,
@@ -70,7 +70,7 @@ test('缺界面证据但代码干净:评论发报告、不 Approve、check 留�
     assert.deepEqual(result.mivo.advisory.pendingGates, ['ui-evidence']);
     assert.match(result.reason, /代码审查没有 P0\/P1\/P2,但还不能放行:PR 描述里还缺改动后的界面证据/);
     const calls = gh.calls();
-    const review = calls.find((c) => c.args.includes('repos/o/r/pulls/7/reviews') && c.args.includes('POST'));
+    const review = calls.find((c) => c.args.includes('repos/xindong/mivo-canvas-plugin/pulls/7/reviews') && c.args.includes('POST'));
     const body = JSON.parse(review.input);
     assert.equal(body.event, 'COMMENT');
     assert.match(body.body, /^> \*\*代码审查没有发现 P0\/P1\/P2,但这个 PR 还不能放行\*\*/);
@@ -78,7 +78,7 @@ test('缺界面证据但代码干净:评论发报告、不 Approve、check 留�
     assert.doesNotMatch(body.body, /mivo-review:report/, '不带干净报告标记,盯梢不会当成放行');
     assert.ok(!calls.some((c) => c.args.some((a) => /finish-reviewed-pr|APPROVE/.test(a)) || c.input.includes('"APPROVE"')));
     assert.ok(!calls.some((c) => c.args.includes('labels[]=review:merge-ready')), '不挂 merge-ready');
-    const check = calls.find((c) => c.args.includes('repos/o/r/check-runs/99'));
+    const check = calls.find((c) => c.args.includes('repos/xindong/mivo-canvas-plugin/check-runs/99'));
     const checkBody = JSON.parse(check.input);
     assert.equal(checkBody.status, 'in_progress');
     assert.equal(checkBody.conclusion, undefined);
@@ -100,14 +100,14 @@ test('只剩审查机自己的 thread(含与机器人 thread 混合):merge-block
       assert.deepEqual(result.mivo.advisory.pendingGates, pendingGates);
       assert.match(result.reason, /审查机自己留的讨论没有 resolve/);
       const calls = gh.calls();
-      const review = calls.find((c) => c.args.includes('repos/o/r/pulls/7/reviews') && c.args.includes('POST'));
+      const review = calls.find((c) => c.args.includes('repos/xindong/mivo-canvas-plugin/pulls/7/reviews') && c.args.includes('POST'));
       const body = JSON.parse(review.input);
       assert.equal(body.event, 'COMMENT');
       assert.match(body.body, new RegExp(`<!-- mivo-review:advisory head=${SHA} -->$`));
       assert.doesNotMatch(body.body, /mivo-review:report/);
       assert.ok(!calls.some((c) => c.args.some((a) => /finish-reviewed-pr|APPROVE/.test(a)) || c.input.includes('"APPROVE"')));
       assert.ok(!calls.some((c) => c.args.includes('labels[]=review:merge-ready')), '不挂 merge-ready');
-      const checkBody = JSON.parse(calls.find((c) => c.args.includes('repos/o/r/check-runs/99')).input);
+      const checkBody = JSON.parse(calls.find((c) => c.args.includes('repos/xindong/mivo-canvas-plugin/check-runs/99')).input);
       assert.equal(checkBody.status, 'in_progress');
       assert.equal(checkBody.conclusion, undefined);
     } finally { rmSync(work, { recursive: true, force: true }); }
@@ -148,7 +148,7 @@ test('送审不放行的结果能通过轮次汇总的校验', () => {
     const work = setup({ mode: 'dry-run', pendingGates });
     try {
       const result = publish(work, fakeGh(work));
-      const plan = { runId: result.runId, mode: 'review-only', repo: 'o/r', groups: [{ prs: [{ pr: 7, head: SHA }] }], skipped: [],
+      const plan = { runId: result.runId, mode: 'review-only', repo: 'xindong/mivo-canvas-plugin', groups: [{ prs: [{ pr: 7, head: SHA }] }], skipped: [],
         manifest: { snapshot: [{ number: 7, head: SHA, isDraft: false }], candidates: [{ number: 7 }], skipped: [] } };
       const payload = collectRoundResults(plan, [{ ...result, reason: result.reason || result.outcome }]);
       assert.equal(payload.processed[0].outcome, result.outcome, JSON.stringify(pendingGates));

@@ -4,7 +4,8 @@
 // 与 context.mjs 的 auto 分流和 review-pr SKILL「凭证与隐私门最先执行」一致(泄露越早打回越早轮换)。
 // 输入是 context.mjs 的完整输出;输出是「下一步动作」,真正的 GitHub 写入由调用方用 Cindy 脚本执行。
 import { toCodeScanGate, toCodeScanWakeState, toStaleCodeScanReason } from './code-scan.mjs';
-import { toHandoffPending } from './handoff.mjs';
+import { handoffDirFor, toHandoffPending } from './handoff.mjs';
+import { LEGACY_PROFILE } from './repo-profile.mjs';
 import { toReviewIdentity, isReviewIdentity } from '../../review-pr/scripts/reviewer-identity.mjs';
 
 export const KIND_TOPICS = {
@@ -630,13 +631,14 @@ export function buildGatePushback(ctx, gateKind) {
   }
   if (gateKind === 'handoff') {
     const reasons = toHandoffPending(ctx.mivoHandoff, { firstReview: ctx.mivoHandoff?.firstReview === true });
+    const paths = ctx.mivoHandoff?.paths ?? LEGACY_PROFILE.paths;
     return {
       body: [
-        `${author}这个 PR 的交接文件(\`docs/pr/${ctx.pr}/review.md\` 与 \`qa.md\`)还不完整。代码照常审查,补齐前不放行。`,
+        `${author}这个 PR 的交接文件(\`${handoffDirFor(ctx.pr, paths)}/review.md\` 与 \`qa.md\`)还不完整。代码照常审查,补齐前不放行。`,
         '',
         ...reasons.map((r) => `- ${r}`),
         '',
-        '写法见仓内 `docs/pr/README.md`;本地可以先跑 `node scripts/pr-handoff/check.mjs <PR号>` 自查。改完推送后,下一轮会自动重新审查。',
+        `写法见仓内 \`${paths.handoffReadme}\`;本地可以先跑 \`node ${paths.handoffCheck} <PR号>\` 自查。改完推送后,下一轮会自动重新审查。`,
       ].join('\n'),
       comments: [],
     };

@@ -15,7 +15,8 @@ import { spawnSync } from 'node:child_process';
 import { toCliArgs } from './tuple-lib.mjs';
 import { toManifest, toPathRules, toDriftReport, toSettingsReport, toMiniReport, toExitCode, toReportText, toCutoverPlan } from './cutover-lib.mjs';
 import { DEFAULT_ISSUE_AGENT_DIR, RUNTIME_NAMES } from './issue-agent-consumers.mjs';
-import { SKILL_ROOT, MINI_CONFIG_REL } from '../lib/common.mjs';
+import { MINI_CONFIG_REL } from '../lib/common.mjs';
+import { loadRepoProfile } from '../lib/repo-profile.mjs';
 import { executeGitHub, readGitHubState, toGitHubPlan, undoGitHub } from './cutover-apply-github.mjs';
 import { readJournal, runApply, runRollback } from './cutover-apply.mjs';
 import { checkMiniRollback, executeMini, prepareMiniStep, readMiniState, undoMini } from './cutover-apply-mini.mjs';
@@ -68,21 +69,23 @@ function readTree({ repo, branch, gitDir, ref }) {
     const pkg = spawnSync('git', ['-C', gitDir, 'show', `${at}:package.json`], { encoding: 'utf8' });
     return { files: ls.stdout.split('\0').filter(Boolean), scripts: pkg.status === 0 ? (JSON.parse(pkg.stdout).scripts ?? {}) : null };
   }
-  const tree = toRead(gh(['api', `repos/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
+  const at = encodeURIComponent(ref ?? branch);
+  const tree = toRead(gh(['api', `repos/${repo}/git/trees/${at}?recursive=1`,
     '--jq', '{truncated: .truncated, files: [.tree[] | select(.type == "blob") | .path]}']), JSON.parse);
   if (!tree.ok) throw new Error(tree.error);
   if (tree.value.truncated) throw new Error('GitHub 返回的文件树被截断,改用 --old-git / --new-git 指向本地 clone');
-  const pkg = toRead(gh(['api', `repos/${repo}/contents/package.json?ref=${encodeURIComponent(branch)}`, '--jq', '.content']),
+  const pkg = toRead(gh(['api', `repos/${repo}/contents/package.json?ref=${at}`, '--jq', '.content']),
     (text) => JSON.parse(Buffer.from(text.replace(/\s/g, ''), 'base64').toString('utf8')).scripts ?? {});
   return { files: tree.value.files, scripts: pkg.ok ? pkg.value : null };
 }
 
-function driftItems(manifest) {
-  const prRules = readJsonFile(path.join(SKILL_ROOT, 'review-pr/config/pr-rules.json'));
-  const features = readJsonFile(path.join(SKILL_ROOT, 'mivo/config/review-features.json'));
-  const ruleMap = fs.readFileSync(path.join(SKILL_ROOT, 'review-pr/references/rule-map.md'), 'utf8');
+function driftItems(manifest, profile) {
+  const prRules = readJsonFile(profile.rulesFile);
+  const features = readJsonFile(profile.featuresFile);
+  const ruleMap = fs.readFileSync(profile.ruleMapFile, 'utf8');
   if (!prRules || !features) return [{ area: '路径规则', item: '审查机配置', status: 'unknown', detail: 'pr-rules.json 或 review-features.json 读不懂' }];
-  const { rules, unclassified } = toPathRules({ prRules, features, ruleMap });
+  const { rules, unclassified } = toPathRules({ prRules, features, ruleMap, paths: profile.paths });
+  const ciCovered = features.focus?.ciCovered ?? [];
   const trees = {};
   for (const [side, repo, branch, gitDir, ref] of [
     ['old', manifest.oldRepo, manifest.oldBranch, CLI.values.get('old-git'), CLI.values.get('old-ref')],
@@ -92,10 +95,10 @@ function driftItems(manifest) {
       return [{ area: '路径规则', item: `${side === 'old' ? '旧仓' : '新仓'} ${repo} 的文件树`, status: 'unknown', detail: error.message }];
     }
   }
-  return toDriftReport({ rules, unclassified, ciCovered: features.focus?.ciCovered ?? [], old: trees.old, new: trees.new });
+  return toDriftReport({ rules, unclassified, ciCovered, old: trees.old, new: trees.new, paths: profile.paths, optionalPaths: profile.optionalPaths });
 }
 
-function settingsItems(manifest) {
+function settingsItems(manifest, profile) {
   const { oldRepo, newRepo } = manifest;
   const variables = (repo) => toRead(gh(['api', `repos/${repo}/actions/variables?per_page=100`, '--paginate', '--jq', '.variables[] | [.name, .value] | @json']),
     (text) => Object.fromEntries(lines(text).map((line) => JSON.parse(line))));
@@ -103,7 +106,7 @@ function settingsItems(manifest) {
     '--jq', '.[] | {type, parameters} | @json']), (text) => lines(text).map((line) => JSON.parse(line)));
   return toSettingsReport(manifest, {
     repo: toRead(gh(['api', `repos/${newRepo}`, '--jq', '{full_name, default_branch, archived}']), JSON.parse),
-    workflow: toRead(gh(['api', `repos/${newRepo}/actions/workflows/review-pr.yml`, '--jq', '.state']), (text) => text.trim()),
+    workflow: toRead(gh(['api', `repos/${newRepo}/actions/workflows/${profile.paths.reviewWorkflow.split('/').at(-1)}`, '--jq', '.state']), (text) => text.trim()),
     oldVariables: variables(oldRepo),
     newVariables: variables(newRepo),
     secrets: ghNames(`repos/${newRepo}/actions/secrets?per_page=100`, '.secrets[].name'),
@@ -117,7 +120,7 @@ function settingsItems(manifest) {
     newBranchRules: branchRules(newRepo, manifest.defaultBranch),
     runners: toRead(gh(['api', `repos/${newRepo}/actions/runners?per_page=100`, '--paginate', '--jq', '.runners[] | {status, labels: [.labels[].name]} | @json']),
       (text) => lines(text).map((line) => JSON.parse(line))),
-  });
+  }, profile);
 }
 
 // Mini 本机:只在本机有 ~/mivo-prereview 时核;只读 repos、repoAllowlist 这些字段,不读私钥。
@@ -170,7 +173,8 @@ function showPreview(manifest, home, kind = 'preview') {
     }
     items.push(...miniItems(manifest, home));
   } else {
-    items = [...driftItems(manifest), ...(kind === 'preview' ? [...settingsItems(manifest), ...miniItems(manifest, home)] : [])];
+    const profile = loadRepoProfile(manifest.newRepo);
+    items = [...driftItems(manifest, profile), ...(kind === 'preview' ? [...settingsItems(manifest, profile), ...miniItems(manifest, home)] : [])];
   }
   const exitCode = toExitCode(items);
   const report = toReportText(items, { verbose: CLI.flags.has('verbose') });

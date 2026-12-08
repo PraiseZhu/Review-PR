@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import { mkdtempSync, mkdirSync, realpathSync, writeFileSync, readFileSync, readdirSync, copyFileSync, rmSync, chmodSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, realpathSync, writeFileSync, readFileSync, readdirSync, copyFileSync, cpSync, rmSync, chmodSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, delimiter, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -33,6 +33,9 @@ function makeRoot() {
   for (const file of ['self-write-receipts.mjs', 'gh-read-route.mjs', 'gate-bases.mjs', 'reviewer-identity.mjs']) copyFileSync(join(SCRIPTS, file), join(root, 'review-pr', 'scripts', file));
   copyFileSync(join(SCRIPTS, 'vendor', 'gh-app-classify.mjs'), join(root, 'review-pr', 'scripts', 'vendor', 'gh-app-classify.mjs'));
   copyFileSync(join(SCRIPTS, '..', 'config', 'pr-rules.json'), join(root, 'review-pr', 'config', 'pr-rules.json'));
+  const reviewRoot = join(SERVER_DIR, '..', '..', 'review-pr');
+  cpSync(join(reviewRoot, 'config', 'repos'), join(root, 'review-pr', 'config', 'repos'), { recursive: true });
+  for (const file of ['lib.mjs', 'runtime-io.mjs', 'repo-profile.mjs']) copyFileSync(join(reviewRoot, 'scripts', file), join(root, 'review-pr', 'scripts', file));
   writeFileSync(join(root, 'review-pr', 'scripts', 'finish-reviewed-pr.mjs'), `import { readFileSync, writeFileSync } from 'node:fs';
 const out = JSON.parse(readFileSync(process.env.STUB_FINISH, 'utf8'));
 writeFileSync(process.argv[process.argv.indexOf('--result-file') + 1], JSON.stringify(out));
@@ -42,6 +45,7 @@ console.log(JSON.stringify(out));
 console.log(readFileSync(process.env.STUB_PREMERGE, 'utf8'));
 process.exit(2);
 `);
+  writeFileSync(join(root, 'review-pr', 'scripts', 'context.mjs'), 'console.log(process.env.STUB_CONTEXT);\n');
   return root;
 }
 
@@ -54,23 +58,29 @@ const fs = require('node:fs');
 const args = process.argv.slice(2);
 let input = '';
 try { input = fs.readFileSync(0, 'utf8'); } catch {}
-fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, input, cwd: process.cwd() }) + '\\n');
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, input, cwd: process.cwd(), writer: process.env.GH_TOKEN === 'praisebuild-fixture' ? 'PraiseBuild' : 'other' }) + '\\n');
 if (args.includes('--paginate')) { process.stdout.write('[[]]'); process.exit(0); }
+if (args.at(-1) === 'repos/xindong/cindy-mivo-plugin/pulls/7') {
+  const readCount = fs.readFileSync(${JSON.stringify(log)}, 'utf8').split('repos/xindong/cindy-mivo-plugin/pulls/7').length - 1;
+  const moved = process.env.NEW_HEAD === 'before' || (process.env.NEW_HEAD === 'after' && readCount > 1);
+  process.stdout.write(JSON.stringify({ head: { sha: moved ? 'b'.repeat(40) : ${JSON.stringify(SHA)} }, state: 'open', labels: process.env.NEW_LABELED ? [{ name: 'mivo-review:merge-ready' }, { name: 'review:merge-ready' }] : [{ name: 'review:merge-ready' }] }));
+  process.exit(0);
+}
 if (args.includes('DELETE')) { process.stderr.write('HTTP 404 Label does not exist'); process.exit(1); }
-if (args.length === 4 && args[0] === 'api' && args[1] === '--method' && args[2] === 'GET' && args[3] === 'repos/o/r/pulls/7') {
+if (args.length === 4 && args[0] === 'api' && args[1] === '--method' && args[2] === 'GET' && args[3] === 'repos/xindong/mivo-canvas-plugin/pulls/7') {
   if (!process.env.GB_BASE_REF) { process.stderr.write('HTTP 404'); process.exit(1); }
   if (process.env.GB_BASE_REF === 'BADJSON') { process.stdout.write('<html>'); process.exit(0); }
   process.stdout.write(JSON.stringify({ base: { ref: process.env.GB_BASE_REF } })); process.exit(0);
 }
-if (args.length === 2 && args[0] === 'api' && args[1] === 'repos/o/r/pulls/7') { process.stdout.write(JSON.stringify({ head: { sha: process.env.GB_HEAD || ${JSON.stringify(SHA)} }, labels: [], updated_at: new Date(Date.now() - 1000).toISOString() })); process.exit(0); }
+if (args.length === 2 && args[0] === 'api' && args[1] === 'repos/xindong/mivo-canvas-plugin/pulls/7') { process.stdout.write(JSON.stringify({ head: { sha: process.env.GB_HEAD || ${JSON.stringify(SHA)} }, labels: [], updated_at: new Date(Date.now() - 1000).toISOString() })); process.exit(0); }
 process.stdout.write(JSON.stringify({ id: 5, updated_at: new Date().toISOString() }));
 `);
   chmodSync(join(bin, 'gh'), 0o755);
   return { bin, calls: () => existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : [] };
 }
 
-// 检查写入:POST/PATCH repos/o/r/check-runs[/id],返回 [{ method, path, name, status, conclusion }]
-const checkWrites = (calls) => calls.filter((c) => c.args.some((a) => /^repos\/o\/r\/check-runs/.test(a))).map((c) => {
+// 检查写入:POST/PATCH repos/xindong/mivo-canvas-plugin/check-runs[/id],返回 [{ method, path, name, status, conclusion }]
+const checkWrites = (calls) => calls.filter((c) => c.args.some((a) => /^repos\/xindong\/mivo-canvas-plugin\/check-runs/.test(a))).map((c) => {
   const body = JSON.parse(c.input);
   return { method: c.args.includes('PATCH') ? 'PATCH' : 'POST', name: body.name, status: body.status, conclusion: body.conclusion };
 });
@@ -82,9 +92,9 @@ function setup({ baseRefName = 'integration/a', input: inputPatch = {}, state: s
   for (const dir of ['input', 'out', ...(repoDir ? ['repo'] : [])]) mkdirSync(join(work, dir), { recursive: true });
   writeFileSync(join(work, 'input', 'context.json'), JSON.stringify({ pr: 7, meta: {} }));
   writeFileSync(join(work, 'input', 'pr.diff'), DIFF);
-  const input = { targetRepo: 'o/r', workflowRepo: 'o/r', pr: 7, head: SHA, base: SHA, tier: 'standard', prevRunId: '',
+  const input = { targetRepo: 'xindong/mivo-canvas-plugin', workflowRepo: 'xindong/mivo-canvas-plugin', pr: 7, head: SHA, base: SHA, tier: 'standard', prevRunId: '',
     roundId: 'round-12345678', attempt: 1, mode: 'live', action: 'review', skillSha: SHA, runId: '42', runUrl: '', ...inputPatch };
-  const context = { file: join(work, 'input', 'context.json'), diffFile: join(work, 'input', 'pr.diff'), url: 'https://github.com/o/r/pull/7',
+  const context = { file: join(work, 'input', 'context.json'), diffFile: join(work, 'input', 'pr.diff'), url: 'https://github.com/xindong/mivo-canvas-plugin/pull/7',
     evidence: { head: SHA, base: SHA, baseRefName, diffHash: 'd1' }, baseRefName, viewerIsAuthor: viewerIsAuthor ?? !verified, protectedFiles: true };
   writeFileSync(join(work, 'state.json'), JSON.stringify({ version: 1, input, phase: 'prepared', tier: 'standard', warnings: [], errors: [],
     lockToken: 'lock-token', authorityDigest: 'digest', ...(withContext ? { context } : {}),
@@ -117,6 +127,37 @@ function publish({ root, work }, gh, extraEnv = {}) {
   return JSON.parse(readFileSync(join(work, 'out', 'result.json'), 'utf8'));
 }
 
+test('SC11/SC12:新仓 publish 只在放行后给当前 head 挂我方标签，变化或不通过则撤', async (t) => {
+  const repo = 'xindong/cindy-mivo-plugin';
+  for (const [name, expected] of Object.entries({
+    passed: ['review-only', true, false], blocked: ['merge-blocked', false, true],
+    failed: ['error', false, true], missingIdentity: ['review-only', false, false],
+    before: ['review-only', false, false], after: ['review-only', true, true],
+  })) await t.test(name, () => {
+    const env = setup({ verified: true, answer: name !== 'failed', baseRefName: 'main', input: { targetRepo: repo, workflowRepo: repo } });
+    try {
+      const gh = fakeGh(env.work);
+      const output = publish(env, gh, { GH_TOKEN: 'praisebuild-fixture', REVIEW_PR_VIEWER_LOGIN: name === 'missingIdentity' ? 'human' : 'praisebuild[bot]',
+        NEW_HEAD: name, NEW_LABELED: ['blocked', 'failed'].includes(name) ? '1' : '',
+        STUB_CONTEXT: JSON.stringify({ ok: true, meta: { state: 'OPEN', headRefOid: SHA, baseRefOid: SHA, baseRefName: 'main' }, signoff: { blocking: name === 'blocked' } }) });
+      const calls = gh.calls();
+      assert.equal(output.outcome, expected[0]);
+      const add = calls.find((call) => call.args.includes('labels[]=mivo-review:merge-ready'));
+      const remove = calls.find((call) => call.args.includes('DELETE') && call.args.includes('repos/' + repo + '/issues/7/labels/mivo-review%3Amerge-ready'));
+      assert.equal(Boolean(add), expected[1]);
+      assert.equal(Boolean(remove), expected[2]);
+      if (add) assert.equal(add.writer, 'PraiseBuild');
+      if (name === 'passed') assert.equal(output.mivo.mergeReadyHead, SHA);
+      else assert.equal(output.mivo.mergeReadyHead, undefined);
+      assert.ok(!calls.some((call) => call.args.some((arg) => ['labels[]=review:merge-ready', 'name=review:merge-ready', 'repos/' + repo + '/issues/7/labels/review%3Amerge-ready'].includes(arg))));
+      if (name === 'blocked') {
+        assert.equal(output.reviewClean, false);
+        assert.ok(!calls.some((call) => call.input.includes('"conclusion":"success"')));
+      }
+    } finally { rmSync(env.root, { recursive: true, force: true }); }
+  });
+});
+
 // 每个写检查的路径:名字 → 驱动方式。bases 的期望名由 expectName 计算。
 const PATHS = [
   ['受保护路径作者为维护者自动放行(完成,POST)', { state: { protectedApproval: { by: 'kirozeng', via: 'author-maintainer', at: null, fingerprint: 'fp' } }, input: { action: 'protected-approve' } }, 'success'],
@@ -146,7 +187,7 @@ for (const [label, options, conclusion] of PATHS) {
         assert.ok(writes.length >= 1, `${base} 应该写了检查`);
         for (const write of writes) assert.equal(write.name, expected, `${label} @ ${base}`);
         if (conclusion) assert.equal(writes.at(-1).conclusion, conclusion, `${label} 的 conclusion`);
-        assert.ok(!gh.calls().some((c) => c.args.includes('GET') && c.args.includes('repos/o/r/pulls/7') && c.args.length === 4), '已有 context 不再多读 PR');
+        assert.ok(!gh.calls().some((c) => c.args.includes('GET') && c.args.includes('repos/xindong/mivo-canvas-plugin/pulls/7') && c.args.length === 4), '已有 context 不再多读 PR');
       } finally { rmSync(env.root, { recursive: true, force: true }); }
     }
   });
@@ -160,7 +201,7 @@ test('检查名:没有 context 且没有 repo 目录时,从 WORK 目录读 PR �
       const result = publish(env, gh, { GB_BASE_REF: ref });
       const writes = checkWrites(gh.calls());
       assert.deepEqual(writes.map((w) => [w.name, w.conclusion]), [[expected, 'failure']], ref);
-      const read = gh.calls().filter((c) => c.args.includes('GET') && c.args.at(-1) === 'repos/o/r/pulls/7');
+      const read = gh.calls().filter((c) => c.args.includes('GET') && c.args.at(-1) === 'repos/xindong/mivo-canvas-plugin/pulls/7');
       assert.equal(read.length, 1, '只读一次 base');
       assert.equal(realpathSync(read[0].cwd), realpathSync(env.work), '用 WORK 目录而不是不存在的 repo 目录');
       assert.equal(result.mivo.checkRun.ok, true);
@@ -197,14 +238,14 @@ test('检查名:dry-run 不写直连检查,也不为命名多读 PR', () => {
   const gh = fakeGh(env.work);
   try {
     publish(env, gh, { GB_BASE_REF: 'integration/a' });
-    assert.deepEqual(gh.calls().filter((c) => c.args.at(-1) === 'repos/o/r/pulls/7'), []);
+    assert.deepEqual(gh.calls().filter((c) => c.args.at(-1) === 'repos/xindong/mivo-canvas-plugin/pulls/7'), []);
     assert.deepEqual(checkWrites(gh.calls()), []);
   } finally { rmSync(env.root, { recursive: true, force: true }); }
 });
 
 // 沙箱镜像:mode=sandbox 且审查对象不是本仓。走受保护路径放行的 publish,不写直连检查、不为命名读 PR,改为派发沙箱仓的检查镜像 workflow。
 test('检查名:沙箱镜像不写直连检查、不读 PR,只派发沙箱仓的检查镜像', () => {
-  const env = setup({ withContext: false, input: { mode: 'sandbox', targetRepo: 'o/sbx', workflowRepo: 'o/r', action: 'protected-approve' },
+  const env = setup({ withContext: false, input: { mode: 'sandbox', targetRepo: 'xindong/mivo-review-sandbox', workflowRepo: 'xindong/mivo-canvas-plugin', action: 'protected-approve' },
     state: { protectedApproval: { by: 'kirozeng', via: 'github-approve', at: null, fingerprint: 'fp' } } });
   const gh = fakeGh(env.work);
   try {
@@ -215,7 +256,7 @@ test('检查名:沙箱镜像不写直连检查、不读 PR,只派发沙箱仓的
     assert.deepEqual(calls.filter((c) => c.args.some((a) => /pulls\/7$/.test(a))), [], '不为命名读 PR');
     const dispatch = calls.filter((c) => c.args[0] === 'workflow' && c.args[1] === 'run' && c.args[2] === 'review-pr.yml');
     assert.equal(dispatch.length, 1, '派发一次检查镜像');
-    assert.deepEqual(dispatch[0].args.slice(3, 5), ['-R', 'o/sbx']);
+    assert.deepEqual(dispatch[0].args.slice(3, 5), ['-R', 'xindong/mivo-review-sandbox']);
     assert.ok(dispatch[0].args.includes('conclusion=success'));
     assert.deepEqual(result.mivo.checkRun, { ok: true, mirrored: true });
   } finally { rmSync(env.root, { recursive: true, force: true }); }
@@ -228,7 +269,7 @@ const FINDING = { severity: 'P1', title: '空指针', trigger: '未登录', beha
   path: 'src/a.ts', line: 2, side: 'RIGHT', deferredTo: null };
 const OLD_FINDING = { path: 'src/a.ts', line: 2, side: 'RIGHT', body: '[P1] 旧问题\n细节', key: 'aaaaaaaaaaaa', uid: 'u1', severity: 'P1', seenRounds: 1 };
 const OLD_REPORT = ['## Findings', '[P1] src/a.ts:2 — 旧问题', '## Rule coverage', 'AGENTS.md', '## Verification', '未执行', '## Overall', 'changes-requested —— 1 条 P0/P1/P2'].join('\n');
-const SUBMITTED = { ok: true, submitted: true, reviewId: 77, reviewUrl: 'https://github.com/o/r/pull/7#pullrequestreview-77', action: 'REQUEST_CHANGES', threadUrls: [], alreadySubmitted: false };
+const SUBMITTED = { ok: true, submitted: true, reviewId: 77, reviewUrl: 'https://github.com/xindong/mivo-canvas-plugin/pull/7#pullrequestreview-77', action: 'REQUEST_CHANGES', threadUrls: [], alreadySubmitted: false };
 
 // kind: 'submitted'(新发 Request Changes)| 'overruled'(核对员全部推翻)| 'reuse'(沿用上一轮已发的 review)。
 function findingsSetup({ baseRefName, kind, verification = null, verified = false, scope = null }) {
@@ -242,7 +283,7 @@ function findingsSetup({ baseRefName, kind, verification = null, verified = fals
     state.scope = { mode: 'reuse', reason: '同一版本已审过,沿用上次结论', files: [], previousFindings: [OLD_FINDING], basedOn: SHA };
     state.previous = { head: SHA, runId: '41', lastFullReviewAt: '2026-10-10T12:00:00Z' };
     writeFileSync(join(work, 'prev', 'result.json'), JSON.stringify({ head: SHA, threadUrls: [], reviewEvidence: { diffHash: 'd1', baseRefName },
-      mivo: { findings: [OLD_FINDING], deferred: [], review: { id: 3, url: 'https://github.com/o/r/pull/7#pullrequestreview-3', action: 'REQUEST_CHANGES' }, lastFullReviewAt: '2026-10-10T12:00:00Z' } }));
+      mivo: { findings: [OLD_FINDING], deferred: [], review: { id: 3, url: 'https://github.com/xindong/mivo-canvas-plugin/pull/7#pullrequestreview-3', action: 'REQUEST_CHANGES' }, lastFullReviewAt: '2026-10-10T12:00:00Z' } }));
     writeFileSync(join(work, 'prev', 'report.md'), OLD_REPORT);
   } else {
     // 答卷里的问题要在 head 上找得到证据:放一个真实的 git 仓。
@@ -325,7 +366,7 @@ test('#248 SC1:核对员全部推翻 → 照常放行:已核验 Approve 时 chec
       assert.equal(result.approval.status, 'verified');
       assert.notEqual(result.approval.code, 'verifier-overruled');
       const calls = gh.calls();
-      assert.ok(calls.some((c) => c.args.includes('repos/o/r/issues/7/labels') && c.args.includes('labels[]=review:merge-ready')), `${base}: 挂了 review:merge-ready`);
+      assert.ok(calls.some((c) => c.args.includes('repos/xindong/mivo-canvas-plugin/issues/7/labels') && c.args.includes('labels[]=review:merge-ready')), `${base}: 挂了 review:merge-ready`);
       assert.ok(!calls.some((c) => /mivo-review:verifier-overruled/.test(c.input)), `${base}: 不发「请人工看一眼」的评论标记`);
       const writes = checkWrites(calls);
       assert.ok(writes.length >= 1, `${base} 应该写了检查`);
@@ -377,7 +418,7 @@ function loadPrepare({ source = REVIEW_SOURCE, restBaseRef = null, gateBasesList
   return { ...sandbox.fns, log, posts };
 }
 
-const prepareInput = () => ({ targetRepo: 'o/r', workflowRepo: 'o/r', mode: 'live', pr: 7, head: SHA, runUrl: '' });
+const prepareInput = () => ({ targetRepo: 'xindong/mivo-canvas-plugin', workflowRepo: 'xindong/mivo-canvas-plugin', mode: 'live', pr: 7, head: SHA, runUrl: '' });
 const SCOPE = { mode: 'full', reason: '没有上一轮审查记录' };
 
 // 对一份 review.mjs 源码跑 4 个 base 的 prepare 建检查段,返回 [base, 期望名, 实际 POST 名] 里对不上的项。

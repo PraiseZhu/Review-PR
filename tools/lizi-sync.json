@@ -34,6 +34,7 @@
     "review-pr/scripts/approve-reviewed-pr.mjs",
     "review-pr/scripts/approve-workflows.mjs",
     "review-pr/scripts/ci-status.test.mjs",
+    "review-pr/scripts/context-cache.test.mjs",
     "review-pr/scripts/context.mjs",
     "review-pr/scripts/dismiss-own-review.mjs",
     "review-pr/scripts/dismiss-stale-reviews.mjs",
@@ -75,6 +76,11 @@
     "review-pr/scripts/target-branch-reminder.test.mjs"
   ],
   "added": [
+    "review-pr/config/repos/xindong__cindy-mivo-plugin/pr-rules.json",
+    "review-pr/config/repos/xindong__cindy-mivo-plugin/profile.json",
+    "review-pr/config/repos/xindong__cindy-mivo-plugin/rule-map.md",
+    "review-pr/config/repos/xindong__mivo-canvas-plugin/profile.json",
+    "review-pr/config/repos/xindong__mivo-review-sandbox/profile.json",
     "review-pr/scripts/approve-workflows-expected-head.test.mjs",
     "review-pr/scripts/bot-author-alias.test.mjs",
     "review-pr/scripts/bot-comment-source.test.mjs",
@@ -85,6 +91,7 @@
     "review-pr/scripts/gh-read-route.test.mjs",
     "review-pr/scripts/mivo-patches.test.mjs",
     "review-pr/scripts/notify-author-resolve.test.mjs",
+    "review-pr/scripts/repo-profile.mjs",
     "review-pr/scripts/reviewer-app-cli.test.mjs",
     "review-pr/scripts/reviewer-app-dismiss-cli.test.mjs",
     "review-pr/scripts/reviewer-app-dismiss.test.mjs",

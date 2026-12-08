@@ -81,7 +81,7 @@ try { input = fs.readFileSync(0, 'utf8'); } catch {}
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(join(ctl, 'gh.log'))}, JSON.stringify({ args, input }) + '\\n');
 if (args.includes('--paginate')) { process.stdout.write('[[]]'); process.exit(0); }
-if (args.includes('repos/o/r/pulls/7') && !args.includes('--method')) { process.stdout.write(JSON.stringify({ head: { sha: ${JSON.stringify(currentHead ?? head)} }, labels: [], updated_at: 'x' })); process.exit(0); }
+if (args.includes('repos/xindong/mivo-canvas-plugin/pulls/7') && !args.includes('--method')) { process.stdout.write(JSON.stringify({ head: { sha: ${JSON.stringify(currentHead ?? head)} }, labels: [], updated_at: 'x' })); process.exit(0); }
 process.stdout.write(JSON.stringify({ id: 5 }));
 `);
   chmodSync(join(ctl, 'bin', 'gh'), 0o755);
@@ -100,11 +100,11 @@ process.stdout.write(JSON.stringify({ id: 5 }));
   writeFileSync(join(work, 'input', 'context.json'), JSON.stringify({ pr: 7, meta: { title: 't' } }));
   writeFileSync(join(work, 'input', 'pr.diff'), DIFF);
   writeFileSync(join(work, 'input', 'scope.json'), JSON.stringify(scope));
-  const input = { targetRepo: 'o/r', workflowRepo: 'o/r', pr: 7, head, base: head, tier: 'standard', prevRunId: '', roundId: 'round-12345678',
+  const input = { targetRepo: 'xindong/mivo-canvas-plugin', workflowRepo: 'xindong/mivo-canvas-plugin', pr: 7, head, base: head, tier: 'standard', prevRunId: '', roundId: 'round-12345678',
     attempt: 1, mode, action: 'review', skillSha: 'a'.repeat(40), runId: '42', runUrl: '' };
   writeFileSync(join(work, 'state.json'), JSON.stringify({ version: 1, input, phase: 'prepared', tier: 'standard', warnings: [], errors: [],
     jobStart: { at: new Date(Date.now() - startedAgoMin * MIN).toISOString(), from: 'job' }, lockToken: 't', authorityDigest: 'd',
-    context: { file: join(work, 'input', 'context.json'), diffFile: join(work, 'input', 'pr.diff'), url: 'https://github.com/o/r/pull/7',
+    context: { file: join(work, 'input', 'context.json'), diffFile: join(work, 'input', 'pr.diff'), url: 'https://github.com/xindong/mivo-canvas-plugin/pull/7',
       evidence: { head, base: head, baseRefName: 'main', diffHash: 'd1' }, baseRefName: 'main', viewerIsAuthor: false },
     current: { specDigest: 'spec-xyz', filePatchHashes: { 'src/a.ts': 'h' }, totalDiffLines: 1, triggerKinds: [] },
     previous: scope.mode === 'full' ? null : { head: 'c'.repeat(40), runId: '41', lastFullReviewAt: '2026-10-10T12:00:00Z' },
@@ -212,7 +212,7 @@ test('SC5 剩余预算不足收口:不 Approve,标收口待补(error+retry),不�
   assert.doesNotMatch(r.report, /pass —— /);
   assert.ok(!r.gh.some((c) => /APPROVE|REQUEST_CHANGES/.test(c.input) || c.args.includes('labels[]=review:merge-ready')), '没有 Approve / Request Changes / 挂标签');
   assert.ok(!r.gh.some((c) => c.args.some((a) => /pulls\/7\/reviews/.test(a)) && c.args.includes('POST')), '不发任何 review 或评论');
-  const check = JSON.parse(r.gh.find((c) => c.args.includes('repos/o/r/check-runs/99')).input);
+  const check = JSON.parse(r.gh.find((c) => c.args.includes('repos/xindong/mivo-canvas-plugin/check-runs/99')).input);
   assert.equal(check.status, 'in_progress');
   assert.equal(check.conclusion, undefined);
   assert.equal(check.head_sha, r.head, 'check 写在被审的 head 上');
@@ -236,7 +236,7 @@ test('SC6 收口待补时 PR head 已变:结果 state-changed,不碰新 head 的
   assert.equal(r.result.outcome, 'state-changed');
   assert.equal(r.result.retry, true);
   assert.ok(!r.gh.some((c) => c.args.some((a) => /issues\/7\/labels/.test(a))), '不对新 head 摘标签');
-  const check = JSON.parse(r.gh.find((c) => c.args.includes('repos/o/r/check-runs/99')).input);
+  const check = JSON.parse(r.gh.find((c) => c.args.includes('repos/xindong/mivo-canvas-plugin/check-runs/99')).input);
   assert.equal(check.head_sha, r.head);
   assert.equal(r.result.head, r.head);
 });
@@ -254,10 +254,10 @@ test('放行门:publish 单独读到增量干净答卷但没有收口记录 → 
     writeFileSync(join(work, 'input', 'context.json'), JSON.stringify({ pr: 7, meta: {} }));
     writeFileSync(join(work, 'input', 'pr.diff'), DIFF);
     const sha = 'a'.repeat(40);
-    const input = { targetRepo: 'o/r', workflowRepo: 'o/r', pr: 7, head: sha, base: sha, tier: 'standard', prevRunId: '41', roundId: 'round-12345678',
+    const input = { targetRepo: 'xindong/mivo-canvas-plugin', workflowRepo: 'xindong/mivo-canvas-plugin', pr: 7, head: sha, base: sha, tier: 'standard', prevRunId: '41', roundId: 'round-12345678',
       attempt: 1, mode: 'dry-run', action: 'review', skillSha: sha, runId: '42', runUrl: '' };
     writeFileSync(join(work, 'state.json'), JSON.stringify({ version: 1, input, phase: 'prepared', tier: 'standard', warnings: [], errors: [],
-      context: { file: join(work, 'input', 'context.json'), diffFile: join(work, 'input', 'pr.diff'), url: 'https://github.com/o/r/pull/7',
+      context: { file: join(work, 'input', 'context.json'), diffFile: join(work, 'input', 'pr.diff'), url: 'https://github.com/xindong/mivo-canvas-plugin/pull/7',
         evidence: { head: sha, base: sha, baseRefName: 'main', diffHash: 'd1' }, baseRefName: 'main', viewerIsAuthor: false },
       current: { specDigest: 'spec-xyz', filePatchHashes: { 'src/a.ts': 'h' }, totalDiffLines: 1, triggerKinds: [] },
       previous: { head: 'h0', runId: '41' }, scope: INCREMENTAL, deferrals: { verified: [], rejected: [] }, codex: { attempts: [{ ok: true }] } }));
@@ -280,7 +280,7 @@ test('沿用(reuse)不重跑收口:来源的收口记录原样带过去', () => 
     writeFileSync(join(work, 'input', 'context.json'), JSON.stringify({ pr: 7, meta: {} }));
     writeFileSync(join(work, 'input', 'pr.diff'), DIFF);
     const sha = 'a'.repeat(40);
-    const input = { targetRepo: 'o/r', workflowRepo: 'o/r', pr: 7, head: sha, base: sha, tier: 'standard', prevRunId: '41', roundId: 'round-12345678',
+    const input = { targetRepo: 'xindong/mivo-canvas-plugin', workflowRepo: 'xindong/mivo-canvas-plugin', pr: 7, head: sha, base: sha, tier: 'standard', prevRunId: '41', roundId: 'round-12345678',
       attempt: 1, mode: 'dry-run', action: 'review', skillSha: sha, runId: '42', runUrl: '' };
     const scope = { mode: 'reuse', reason: '同一版本已审过,沿用上次结论', files: [], previousFindings: [], basedOn: sha };
     writeFileSync(join(work, 'state.json'), JSON.stringify({ version: 1, input, phase: 'prepared', tier: 'standard', warnings: [], errors: [],
@@ -360,7 +360,7 @@ test('#262 SC5 沿用(reuse):链状态原样带过去,不算一轮', () => {
     writeFileSync(join(work, 'input', 'context.json'), JSON.stringify({ pr: 7, meta: {} }));
     writeFileSync(join(work, 'input', 'pr.diff'), DIFF);
     const sha = 'a'.repeat(40);
-    const input = { targetRepo: 'o/r', workflowRepo: 'o/r', pr: 7, head: sha, base: sha, tier: 'standard', prevRunId: '41', roundId: 'round-12345678',
+    const input = { targetRepo: 'xindong/mivo-canvas-plugin', workflowRepo: 'xindong/mivo-canvas-plugin', pr: 7, head: sha, base: sha, tier: 'standard', prevRunId: '41', roundId: 'round-12345678',
       attempt: 1, mode: 'dry-run', action: 'review', skillSha: sha, runId: '42', runUrl: '' };
     const scope = { mode: 'reuse', reason: '同一版本已审过,沿用上次结论', files: [], previousFindings: [], basedOn: sha };
     writeFileSync(join(work, 'state.json'), JSON.stringify({ version: 1, input, phase: 'prepared', tier: 'standard', warnings: [], errors: [],
