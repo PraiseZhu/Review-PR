@@ -169,8 +169,7 @@
       "paths": [
         "**/AGENTS.md",
         "docs/team-collaboration.md",
-        "modules/canvas/docs/cindy-design.md",
-        "modules/canvas/docs/design.md",
+        "docs/design-system.md",
         "modules/canvas/docs/development-logging.md",
         ".github/pull_request_template.md",
         "modules/canvas/docs/product-rules/",
