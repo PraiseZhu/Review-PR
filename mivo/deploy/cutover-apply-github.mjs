@@ -98,7 +98,7 @@ export function undoGitHub(operation, manifest) {
   }
   if (manifest.rulesMode === 'merge' && relative.startsWith('rulesets/')) {
     if (operation.method !== 'DELETE' || !same(operation.expectedRule, mergeChecks) ||
-        !same(comparableRuleSet(ruleBody(request(api('GET', operation.endpoint)))), operation.expectedRule)) {
+        !same(comparableRuleSet(ruleBody(request(api('GET', operation.endpoint)))), comparableRuleSet(operation.expectedRule))) {
       throw new Error('目标不是本轮新增且未变化的 A 规则集（mivo-merge-checks），不删除');
     }
   }
@@ -173,8 +173,8 @@ export function readGitHubState(manifest) {
 const labelBody = ({ name, color, description }) => ({ name, color, description: description ?? '' });
 // GitHub 读回 pull_request 规则时会补上这几项默认值（2026-12-08 实查 xindong/mivo-canvas-plugin 的 main-squash-only），
 // 建规则时不传；只在等于默认值时去掉再比较，非默认值照常算不同。
-const pullRequestDefaults = { dismissal_restriction: { enabled: false, allowed_actors: [] }, required_reviewers: [],
-  require_extra_approval_for_unattributed_changes: false };
+// require_extra_approval_for_unattributed_changes 不能省：建规则时不传 GitHub 会填 true（2026-12-09 实测）。
+const pullRequestDefaults = { dismissal_restriction: { enabled: false, allowed_actors: [] }, required_reviewers: [] };
 const comparableRuleSet = (body) => ({
   ...body,
   rules: body.rules.map((rule) => {
@@ -322,6 +322,7 @@ const shaPattern = /^[0-9a-f]{40}$/;
 const onMain = { target: 'branch', enforcement: 'active', conditions: { ref_name: { include: ['~DEFAULT_BRANCH'], exclude: [] } } };
 const pullRequestRule = (parameters) => ({ type: 'pull_request', parameters: {
   allowed_merge_methods: ['squash'], dismiss_stale_reviews_on_push: false, require_code_owner_review: false,
+  require_extra_approval_for_unattributed_changes: false,
   require_last_push_approval: false, required_approving_review_count: 0, required_review_thread_resolution: false, ...parameters,
 } });
 export const mergeChecks = { ...onMain, name: 'mivo-merge-checks', bypass_actors: [], rules: [
@@ -432,7 +433,7 @@ export function toMergeGitHubPlan(manifest, state, { skillSha, reviewPr, slackPr
   if (!same(rules, [mergeChecks])) throw new Error('规则清单和本次约定（只建 A）不一致，不执行');
   const ruleSteps = rules.map((rule) => {
     const entries = state.newRules.filter(({ name }) => name === rule.name);
-    if (entries.length > 1 || entries.length && (!entries[0].body || !same(comparableRuleSet(entries[0].body), rule))) {
+    if (entries.length > 1 || entries.length && (!entries[0].body || !same(comparableRuleSet(entries[0].body), comparableRuleSet(rule)))) {
       throw new Error('新仓的 ' + rule.name + ' 同名但内容不符，不修改任何设置');
     }
     return toStep('规则集', rule.name, entries[0]?.body ?? null, rule,
@@ -513,6 +514,23 @@ export function executeMergeGitHub(operation, manifest, memory) {
   }
   const result = executeGitHub(operation, manifest);
   if (operation.body?.body === watchdogBody) memory.watchdog = result?.number;
+  const rulesetsEndpoint = 'repos/' + manifest.newRepo + '/rulesets';
+  if (operation.method === 'POST' && operation.endpoint === rulesetsEndpoint) {
+    const id = result?.id;
+    const name = operation.body?.name ?? '未知规则集';
+    if (!Number.isSafeInteger(id) || id < 1) {
+      throw new Error('新仓规则集 ' + name + ' 创建返回缺少有效 ID，无法读回比对');
+    }
+    let actual;
+    try {
+      actual = ruleBody(request(api('GET', rulesetsEndpoint + '/' + id)));
+    } catch (error) {
+      throw new Error('新仓规则集 ' + name + ' 建完读回失败（id=' + id + '）：' + error.message);
+    }
+    if (!same(comparableRuleSet(actual), comparableRuleSet(operation.body))) {
+      throw new Error('新仓规则集 ' + name + ' 建完读回内容与期望不符（id=' + id + '）');
+    }
+  }
   return result;
 }
 
