@@ -114,13 +114,18 @@ test('新仓已拥有的标签不建、不改、不贴、不摘，其他标签�
     { changed: true, added: ['touches:core'], removed: ['status:blocked-by-pr'], kept: [], errors: [] });
 });
 
-test('新仓交接只有 canvas/joint 阻断；注释、引用、示例和多重声明不能降级', () => {
+test('新仓交接配置为 observe 不阻断；enforce 模式下只有 canvas/joint 阻断且注释、引用、示例和多重声明不能降级', () => {
   const profile = loadRepoProfile(NEW);
-  const featureMode = loadHandoffMode(profile.featuresFile).mode;
+  assert.equal(loadHandoffMode(profile.featuresFile).mode, 'observe', '#275 新仓交接改为只提醒');
   const responses = [{ workflow_runs: [{ id: 1, path: '.github/workflows/pr-handoff.yml', event: 'pull_request_target',
     head_sha: HEAD, status: 'completed', check_suite_id: 42 }] }, { check_runs: [{ id: 5, name: 'pr-handoff-gate', head_sha: HEAD,
     app: { slug: 'github-actions' }, status: 'completed', conclusion: 'failure', check_suite: { id: 42 } }] },
   [{ annotation_level: 'notice', message: '[MODE] enforce' }, { annotation_level: 'failure', message: '[HANDOFF_MISSING] 缺 qa.md' }]];
+  const observeResponses = [...responses];
+  const observeHandoff = loadRepoHandoff({ profile, featureMode: loadHandoffMode(profile.featuresFile).mode, body: '变更范围：canvas', head: HEAD,
+    ghFn: () => ({ ok: true, stdout: JSON.stringify(observeResponses.shift()) }) });
+  assert.deepEqual(toHandoffPending(observeHandoff), [], 'observe 模式下 canvas 也不阻断');
+  const featureMode = 'enforce';
   for (const [body, expected] of [['变更范围：canvas', true], ['变更范围：joint', true], ['变更范围：mivo', false], ['变更范围: docs', false],
     ['<!-- 变更范围：docs -->', true], ['> 变更范围：mivo', true], ['~~~\n变更范围：docs\n~~~', true], ['变更范围：docs\n变更范围：canvas', true]]) {
     const pending = [...responses];

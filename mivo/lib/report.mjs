@@ -7,7 +7,8 @@
 import { readFileSync } from 'node:fs';
 import { toDeferredSummary } from './deferrals.mjs';
 import { normalizeHandoffCoverage } from './handoff.mjs';
-import { FINDING_ITEM_SCHEMA, SEVERITIES, normalizeFinding, readHandoffRiskIds, escapeModelText, classifyOrigin, classifyBeyondTask, checkEvidence, renderFindingBody, titleOfBody } from './finding.mjs';
+import { FINDING_ITEM_SCHEMA, SEVERITIES, normalizeFinding, readHandoffRiskIds, escapeModelText, classifyOrigin, classifyBeyondTask, checkEvidence, renderFindingBody, titleOfBody, toPathKey } from './finding.mjs';
+import { matchesScope } from './task-issue.mjs';
 
 export const REPORT_SECTIONS = ['## Findings', '## Rule coverage', '## Verification', '## Overall'];
 export const REPORT_HEADER = 'Mivo 自动审查';
@@ -69,6 +70,9 @@ export function validateAnswer(answer, { diffFiles, deferrals = [], headReader =
   const verifiedIssues = new Set((deferrals ?? []).map((d) => d.issue));
   // 作者交接:只有解析出合法 review 才收 handoffCoverage / handoffRiskIds;出错只记 notes,不影响 ok。
   const handoffOn = handoff?.review?.status === 'parsed';
+  const handoffObserveDir = handoff?.featureMode === 'observe' && typeof handoff?.dir === 'string' && handoff.dir.trim()
+    ? `${toPathKey(handoff.dir).replace(/\/+$/, '')}/` : null;
+  const isHandoffDoc = (filePath) => Boolean(handoffObserveDir) && toPathKey(filePath).startsWith(handoffObserveDir);
   const riskIds = new Set(handoffOn ? handoff.review.risks.filter((r) => !r.ambiguous).map((r) => r.id) : []);
   for (const [index, raw] of answer.findings.entries()) {
     const v2 = typeof raw?.severity === 'string';
@@ -117,6 +121,14 @@ export function validateAnswer(answer, { diffFiles, deferrals = [], headReader =
         const linked = readHandoffRiskIds(raw.handoffRiskIds, riskIds);
         if (!linked.complete) notes.push(`第 ${index + 1} 条问题的 handoffRiskIds 缺失或含无效编号,不计入交接关联`);
         item = { ...item, handoffRiskIds: linked.ids, handoffMappingComplete: linked.complete };
+      }
+    }
+    // 交接处于 observe 模式时，交接文件本身的 P2 仅作提醒、不阻断；P0/P1 及代码文件 P2 照常处理。
+    if (handoffObserveDir && severity === 'P2') {
+      const targetPaths = [path, ...(item.instances ?? []).map((i) => i?.path)].filter(Boolean);
+      if (targetPaths.length && targetPaths.every(isHandoffDoc)) {
+        notes.push(`第 ${index + 1} 条问题是交接文件(${path})的 P2,交接处于 observe 模式仅作提醒、不阻断`);
+        continue;
       }
     }
     // PR 之前就存在的 P1/P2 不阻断本 PR;P0 不论来源都阻断。
@@ -300,6 +312,22 @@ export const BEYOND_TASK_LABELS = { 'not-do': '任务 issue 写明不做', 'othe
  * @param {boolean} [p.previousUnknown] 上一轮结果读不到、PR 上却已有审查机的 thread
  * @returns {{findings: object[], beyond: object[], notes: string[]}} notes 是声明了但没通过核对的原因(进结果包 warnings)
  */
+function isOutsidePrBodyScope(finding, boundary) {
+  if (boundary?.via !== 'pr-body' || boundary.stagePr === true) return false;
+  const paths = [finding?.path, ...(finding?.instances ?? []).map((i) => i?.path)].filter(Boolean);
+  if (!paths.length) return false;
+  const notDoPatterns = Array.isArray(boundary.notDoPatterns) ? boundary.notDoPatterns : [];
+  if (notDoPatterns.length && paths.every((p) => notDoPatterns.some((pat) => matchesScope(p, pat)))) return true;
+  const scopePatterns = Array.isArray(boundary.scopePatterns) ? boundary.scopePatterns : [];
+  if (!scopePatterns.length) return false;
+  const allowed = [...scopePatterns, ...(Array.isArray(boundary.alwaysInScope) ? boundary.alwaysInScope : [])];
+  const inScope = (p) => {
+    const norm = String(p).replace(/^\.\//, '');
+    return norm === 'node_modules' || norm.startsWith('node_modules/') || allowed.some((pat) => matchesScope(norm, pat));
+  };
+  return paths.every((p) => !inScope(p));
+}
+
 export function splitBeyondTask({ findings = [], boundary = null, previousBlocking = [], reportedKeys = [], previousUnknown = false, fileExists = () => true }) {
   if (boundary?.active !== true) return { findings: [...findings], beyond: [], notes: [] };
   const reported = new Set([...reportedKeys, ...findings.map((f) => f.key)].filter(Boolean));
@@ -309,12 +337,13 @@ export function splitBeyondTask({ findings = [], boundary = null, previousBlocki
     const files = Array.isArray(p.locationFiles) ? [...new Set([p.path, ...p.locationFiles].filter(Boolean))] : [];
     return { ...p, files: files.length && files.every((f) => fileExists(f)) ? files : null };
   });
+  const isOutsideScope = boundary.via === 'pr-body' ? (item) => isOutsidePrBodyScope(item, boundary) : null;
   const blocking = [];
   const beyond = [];
   const notes = [];
   for (const f of findings) {
-    const checked = classifyBeyondTask(f, { planText: boundary.planText, previousOpen, previousUnknown });
-    if (checked.beyond) { beyond.push(f); continue; }
+    const checked = classifyBeyondTask(f, { planText: boundary.planText, previousOpen, previousUnknown, via: boundary.via ?? null, isOutsideScope });
+    if (checked.beyond) { beyond.push(f.beyondTask && f.beyondTask !== 'none' ? f : { ...f, beyondTask: checked.basis }); continue; }
     if (checked.note) notes.push(`「${titleOf(f)}」${checked.note}`);
     blocking.push(f);
   }

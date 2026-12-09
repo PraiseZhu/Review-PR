@@ -6,16 +6,16 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import vm from 'node:vm';
-import { toTaskIssueLinks, readTaskIssue, toAutoTaskIssue, isAutoTaskIssue, AUTO_LINK_MARKER, AUTO_ISSUE_MARKER, DEFAULT_AUTO_ISSUE } from '../lib/task-issue.mjs';
+import { toTaskIssueLinks, readTaskIssue, toAutoTaskIssue, isAutoTaskIssue, loadTaskIssueMode, hasPrBodyScope, hasPrScopeQuestion, PR_SCOPE_QUESTION_MARKER, AUTO_LINK_MARKER, AUTO_ISSUE_MARKER, DEFAULT_AUTO_ISSUE } from '../lib/task-issue.mjs';
 import { splitDiffByFile } from '../lib/scope.mjs';
 
 const source = readFileSync(new URL('./round.mjs', import.meta.url), 'utf8');
 const section = /^\/\/ ── 补任务 issue\(#246[\s\S]*?(?=^\/\/ ── 审查熔断\(#209\))/m.exec(source)?.[0];
 assert.ok(section, '找不到 round.mjs 的补任务 issue 段');
-assert.match(source, /try \{ ensureTaskIssue\(ctx, task, live, result\); \} catch \(error\) \{ result\.warnings = \[\.\.\.\(result\.warnings \?\? \[\]\), `自动任务 issue:异常/,
+assert.match(source, /try \{ ensureTaskIssue\(ctx, task, live, result\); \} catch \(error\) \{[\s\S]{0,120}result\.warnings = \[\.\.\.\(result\.warnings \?\? \[\]\), `自动任务 issue:异常/,
   '补任务 issue 包在 try 里,异常只记 warning');
-assert.match(source, /try \{ ensureTaskIssue\(ctx, task, live, result\); \}[^\n]*\n  return \(await holdForFuse\(ctx, task, live, result\)\) \?\? dispatchReview\(ctx, task, \{ tier: decision\.tier, action: 'review' \}/,
-  '补任务 issue 在判门送审之前');
+assert.match(source, /if \(result\.gate\?\.taskScope\?\.missing\) \{\n    if \(!dry\) dropStaleMergeReady\([\s\S]*?return finishGate\(ctx, task, result, toLiveBlockers\(live\)\);\n  \}\n  return \(await holdForFuse\(ctx, task, live, result\)\) \?\? dispatchReview\(ctx, task, \{ tier: decision\.tier, action: 'review' \}/,
+  '补任务 issue 与缺范围拦停在判门送审之前');
 
 const R = 'o/r';
 // vm 里产生的数组、对象和测试这边不是同一个原型:比较前转成普通 JSON 值。
@@ -74,7 +74,7 @@ function makeWorld({ mode = 'live', features = { mode: 'enforce', autoIssue: { .
   const sandbox = {
     CONFIG: { mode, targetRepo: R, repoRoot: '/repo', profile: { featuresFile: '/features.json' } }, ENV: {}, SKILL_ROOT: '/skill', join, process: { env: {} },
     loadTaskIssueMode: () => structuredClone(features),
-    readTaskIssue, toAutoTaskIssue, isAutoTaskIssue, AUTO_LINK_MARKER, splitDiffByFile,
+    readTaskIssue, toAutoTaskIssue, isAutoTaskIssue, hasPrBodyScope, hasPrScopeQuestion, PR_SCOPE_QUESTION_MARKER, AUTO_LINK_MARKER, splitDiffByFile,
     readFileSync: (file) => { if (String(file).endsWith('pr-7-live.diff')) return diff; throw new Error(`unexpected read ${file}`); },
     ghRead, run,
     log: (event, detail) => logs.push({ event, ...detail }),
@@ -233,4 +233,61 @@ test('SC4 不开的情况:豁免分支前缀、autoIssue 关、taskIssue 关;dry
   const result = dry.gate();
   assert.deepEqual(dry.writes(), []);
   assert.deepEqual(result.dryRunActions, ['auto-task-issue:create']);
+});
+
+const NEW_REPO_FEATURES = loadTaskIssueMode(new URL('../config/repos/xindong__cindy-mivo-plugin/review-features.json', import.meta.url));
+const EMPTY_SCOPE_BODY = '## 改动与效果\n\n### 摘要\n\n小调整。\n\n### 范围\n\n- 本 PR 包含：\n- 明确不包含：\n- 用户可见变化：无\n- 是否影响已有调用：无\n';
+
+test('#275 SC3 新仓配置下前置审查对没链接 issue 的 PR 不调用创建 issue 接口', () => {
+  assert.equal(NEW_REPO_FEATURES.mode, 'enforce');
+  assert.equal(NEW_REPO_FEATURES.autoIssue.mode, 'off');
+  const withScope = makeWorld({ features: NEW_REPO_FEATURES, body: PR_BODY });
+  const r1 = withScope.gate();
+  assert.deepEqual(withScope.writes(), []);
+  assert.equal(r1.outcome, 'review');
+  assert.equal(r1.gate?.taskScope, undefined);
+  const emptyScope = makeWorld({ features: NEW_REPO_FEATURES, body: EMPTY_SCOPE_BODY });
+  emptyScope.gate();
+  assert.ok(!emptyScope.writes().some((a) => a[0] === 'issue' && a[1] === 'create'), '缺范围时也不创建 issue');
+});
+
+test('#275 SC4 正文「包含 / 不包含」都为空:留一条提问评论且本轮不放行;同 head 不重复留言;补上后下一轮恢复正常', () => {
+  // 第 1 轮:正文包含与不包含都为空、且未关联任务 issue → 发一条提问评论并拦在派审前(outcome=format,不打 merge-ready)
+  const r1World = makeWorld({ features: NEW_REPO_FEATURES, body: EMPTY_SCOPE_BODY });
+  const r1 = r1World.gate();
+  assert.equal(r1.outcome, 'format');
+  assert.deepEqual(r1.gate.taskScope, { missing: true, commented: true, deduplicated: false });
+  assert.equal(r1World.writes().length, 1);
+  assert.deepEqual(r1World.writes()[0].slice(0, 4), ['pr', 'comment', '7', '-R']);
+  const questionBody = r1World.written['/round/pr-scope-question-pr-7.md'];
+  assert.ok(questionBody.includes('本 PR 包含') && questionBody.includes('明确不包含'));
+  assert.ok(questionBody.includes(PR_SCOPE_QUESTION_MARKER(7, 'h1')));
+
+  // 第 2 轮:同一 head 下已有提问评论 → 不重复留言,仍保持拦停
+  const r2World = makeWorld({ features: NEW_REPO_FEATURES, body: EMPTY_SCOPE_BODY, comments: [{ author: 'praisebuild[bot]', isBot: true, body: questionBody }] });
+  const r2 = r2World.gate();
+  assert.equal(r2.outcome, 'format');
+  assert.deepEqual(r2.gate.taskScope, { missing: true, commented: false, deduplicated: true });
+  assert.deepEqual(r2World.writes(), [], '同一 head 下一轮不重复留言');
+
+  // 第 3 轮:作者补上「本 PR 包含」→ 恢复正常送审,不发评论也不开 issue
+  const filledBody = EMPTY_SCOPE_BODY.replace('- 本 PR 包含：', '- 本 PR 包含：`modules/a/**`');
+  const r3World = makeWorld({ features: NEW_REPO_FEATURES, body: filledBody, comments: [{ author: 'praisebuild[bot]', isBot: true, body: questionBody }] });
+  const r3 = r3World.gate();
+  assert.equal(r3.outcome, 'review');
+  assert.equal(r3.gate?.taskScope, undefined);
+  assert.deepEqual(r3World.writes(), []);
+
+  // 有任务 issue 链接时即使正文包含/不包含为空也不拦不问
+  const linkedWorld = makeWorld({ features: NEW_REPO_FEATURES, body: `任务 issue：${R}#12\n\n${EMPTY_SCOPE_BODY}`, issues: { 12: node(12) } });
+  const rLinked = linkedWorld.gate();
+  assert.equal(rLinked.outcome, 'review');
+  assert.deepEqual(linkedWorld.writes(), []);
+
+  // dry-run 下不发评论,只记 dryRunActions 并标 missing
+  const dryWorld = makeWorld({ mode: 'dry-run', features: NEW_REPO_FEATURES, body: EMPTY_SCOPE_BODY });
+  const rDry = dryWorld.gate();
+  assert.equal(rDry.outcome, 'format');
+  assert.deepEqual(rDry.dryRunActions, ['pr-scope-question:comment']);
+  assert.deepEqual(dryWorld.writes(), []);
 });

@@ -17,8 +17,8 @@ import { collectMarkerHistory, toPreviousRound, roundIndexOf, applyConvergence, 
 import { loadReviewSpec, buildReviewPrompt, buildSpecManifest, specDigestOf, ruleFilesFor, readRuleSources, SEVERITY_VERSION } from '../lib/prompt.mjs';
 import { loadFocusConfig } from '../lib/focus.mjs';
 import { loadProductRulesMode, readProductRules, resolveLanding, toProductRulesState } from '../lib/product-rules.mjs';
-import { loadTaskIssueMode, collectTaskIssue, TASK_ISSUE_FILE, isTaskBoundaryActive, toTaskIssuePlanText } from '../lib/task-issue.mjs';
-import { loadHandoffMode, loadRepoHandoff, toHandoffPending, readHandoffReview, toHandoffSnapshot, checkPreviousHandoffCoverage, parseLsTree } from '../lib/handoff.mjs';
+import { loadTaskIssueMode, collectTaskIssue, TASK_ISSUE_FILE, toTaskBoundary } from '../lib/task-issue.mjs';
+import { loadHandoffMode, loadRepoHandoff, toHandoffPending, readHandoffReview, toHandoffSnapshot, checkPreviousHandoffCoverage, parseLsTree, handoffDirFor } from '../lib/handoff.mjs';
 import { LEGACY_PROFILE, loadRepoProfile, ownsLabel } from '../lib/repo-profile.mjs';
 import { parseDeferrals, verifyDeferrals, toIssueRead, toDeferredSummary, keyedDeferrals } from '../lib/deferrals.mjs';
 import { collectRulings, collectRebuttals, collectAdjudications, confirmAdjudications } from '../lib/rulings.mjs';
@@ -825,8 +825,11 @@ function handoffHeadReaderFor(head) {
 
 function classifyAnswer(state, ctx, answer, scope = state.effectiveScope ?? state.scope) {
   const diffFiles = splitDiffByFile(readFileSync(state.context.diffFile, 'utf8'));
-  const handoff = state.handoff?.review?.status === 'parsed'
-    ? { review: state.handoff.review, plan: scope.handoffPlan ?? [], headReader: handoffHeadReaderFor(state.input.head), source: { head: state.input.head, runId: state.input.runId } } : null;
+  const handoffParsed = state.handoff?.review?.status === 'parsed'
+    ? { review: state.handoff.review, plan: scope.handoffPlan ?? [], headReader: handoffHeadReaderFor(state.input.head), source: { head: state.input.head, runId: state.input.runId } } : {};
+  const handoff = state.handoff?.featureMode && state.handoff.featureMode !== 'off'
+    ? { ...handoffParsed, featureMode: state.handoff.featureMode, dir: handoffDirFor(state.input.pr, profile.paths) }
+    : (handoffParsed.review ? handoffParsed : null);
   const checked = validateAnswer(answer, { diffFiles, deferrals: state.deferrals?.verified ?? [], headReader: headReaderFor(state.input.head), handoff });
   if (!checked.ok) return checked;
   const history = collectMarkerHistory({ threads: ctx.history?.reviewThreads ?? [], reviewer: ctx.approvalPolicy?.viewer ?? state.context.viewer, reviewerIdentity: ctx.reviewerIdentity, currentHead: state.input.head });
@@ -855,10 +858,10 @@ function toStoredVerification(verification) {
     items: (verification.items ?? []).map((item) => ({ ...item, ...(item.note ? { note: clipScrub(item.note, 600) } : {}), ...(item.error ? { error: clipScrub(item.error, 300) } : {}) })) };
 }
 
-// 任务范围是否起作用、给核对引用用的计划方原文(#244)。材料文件只在本次运行里有;读不到按不起作用处理。
+// 任务范围是否起作用、给核对引用用的计划方原文(#244/#275)。材料文件只在本次运行里有;读不到按不起作用处理。
 function taskBoundaryOf(state) {
   const material = state.taskIssue?.file ? readJson(state.taskIssue.file, null) : null;
-  return isTaskBoundaryActive(material) ? { active: true, planText: toTaskIssuePlanText(material) } : null;
+  return toTaskBoundary(material);
 }
 
 // 结果包里的问题只留判级、定位、正文和收敛需要的字段。
