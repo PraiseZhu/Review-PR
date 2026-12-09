@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
 import { isReviewVariable, REQUIRED_SECRETS, toCanonicalJson, toStep } from './cutover-lib.mjs';
 import { loadRepoProfile, ownsLabel } from '../lib/repo-profile.mjs';
 
@@ -499,7 +500,48 @@ export function checkSecrets(steps, manifest) {
   if (missing.length) throw new Error('密钥目录缺可用条目（由管理员处理）：' + missing.join('、'));
 }
 
-export function executeMergeGitHub(operation, manifest, memory) {
+const DEFAULT_WORKFLOW_WAIT_MS = 120_000;
+const DEFAULT_WORKFLOW_POLL_MS = 2_000;
+
+function newWorkflowToEnable(operation, manifest) {
+  if (operation?.method !== 'PUT') return null;
+  const prefix = 'repos/' + manifest.newRepo + '/actions/workflows/';
+  const suffix = '/enable';
+  const endpoint = operation.endpoint ?? '';
+  if (!endpoint.startsWith(prefix) || !endpoint.endsWith(suffix)) return null;
+  const file = endpoint.slice(prefix.length, -suffix.length);
+  return allowedWorkflow.test(file) ? file : null;
+}
+
+export async function waitForWorkflow(manifest, file, {
+  read = request,
+  now = Date.now,
+  pause = delay,
+  timeoutMs = DEFAULT_WORKFLOW_WAIT_MS,
+  intervalMs = DEFAULT_WORKFLOW_POLL_MS,
+} = {}) {
+  if (!allowedWorkflow.test(file)) throw new Error('非迁移工作流：' + file);
+  if (!Number.isFinite(timeoutMs) || timeoutMs < 0) throw new Error('等待工作流超时配置无效');
+  if (!Number.isFinite(intervalMs) || intervalMs <= 0) throw new Error('等待工作流轮询间隔配置无效');
+  const endpoint = 'repos/' + manifest.newRepo + '/actions/workflows';
+  const targetPath = '.github/workflows/' + file;
+  const deadline = now() + timeoutMs;
+  while (true) {
+    const workflows = fromList(endpoint, 'workflows', read);
+    if (workflows.some((workflow) => workflow?.path === targetPath && workflow.state !== 'deleted')) return;
+    const remaining = deadline - now();
+    if (remaining <= 0) {
+      const waited = timeoutMs >= 1000 ? Math.round(timeoutMs / 1000) + ' 秒' : timeoutMs + ' 毫秒';
+      const error = new Error('等待新仓工作流 ' + file + ' 登记超时（' + waited + '内未出现在工作流列表）');
+      // 尚未发出启用请求（写入未发生），标 404 让 runMergeCutover 清理 pending，不留下结果不确定的写入。
+      error.httpStatus = 404;
+      throw error;
+    }
+    await pause(Math.min(intervalMs, remaining));
+  }
+}
+
+export async function executeMergeGitHub(operation, manifest, memory, waitOptions) {
   if (operation.type === 'merge-pr') {
     const pr = readCutoverPr(manifest, operation.pr);
     if (pr.merged || pr.head !== operation.head) throw new Error('#' + operation.pr + ' 在预检后发生变化');
@@ -512,6 +554,8 @@ export function executeMergeGitHub(operation, manifest, memory) {
     if (!Number.isSafeInteger(memory.watchdog)) throw new Error('未取得看门狗 issue 编号');
     operation = { ...operation, body: { ...operation.body, value: String(memory.watchdog) } };
   }
+  const workflowFile = newWorkflowToEnable(operation, manifest);
+  if (workflowFile) await waitForWorkflow(manifest, workflowFile, waitOptions);
   const result = executeGitHub(operation, manifest);
   if (operation.body?.body === watchdogBody) memory.watchdog = result?.number;
   const rulesetsEndpoint = 'repos/' + manifest.newRepo + '/rulesets';
