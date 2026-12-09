@@ -223,13 +223,18 @@ function toPrHeadingSections(body) {
 }
 const NOT_DO_TITLE_RE = /不做|不包含|范围外/;
 const FENCE_LINE_RE = /^[\s>]*(`{3,}|~{3,})/;
-const PR_INCLUDE_ANY_RE = /^(\s*)(?:[-*+]\s+)?(?:\*\*)?本\s*PR\s*包含(?:\*\*)?\s*[：:]\s*(.*)$/i;
-const PR_INCLUDE_IN_SCOPE_RE = /^(\s*)[-*+]\s+(?:\*\*)?包含(?:\*\*)?\s*[：:]\s*(.*)$/i;
-const PR_NOT_DO_ANY_RE = /^(\s*)(?:[-*+]\s+)?(?:\*\*)?明确不包含(?:\*\*)?\s*[：:]\s*(.*)$/i;
-const PR_NOT_DO_IN_SCOPE_RE = /^(\s*)[-*+]\s+(?:\*\*)?(?:不包含|不做|不改)(?:\*\*)?\s*[：:]\s*(.*)$/i;
+const PR_INCLUDE_ANY_RE = /^(\s*)(?:[-*+]\s+)?(?:\*\*)?本\s*PR\s*包含(?:\*\*)?\s*[：:]\s*(?:\*\*)?\s*(.*)$/i;
+const PR_INCLUDE_IN_SCOPE_RE = /^(\s*)[-*+]\s+(?:\*\*)?包含(?:\*\*)?\s*[：:]\s*(?:\*\*)?\s*(.*)$/i;
+const PR_NOT_DO_ANY_RE = /^(\s*)(?:[-*+]\s+)?(?:\*\*)?明确不包含(?:\*\*)?\s*[：:]\s*(?:\*\*)?\s*(.*)$/i;
+const PR_NOT_DO_IN_SCOPE_RE = /^(\s*)[-*+]\s+(?:\*\*)?(?:不包含|不做|不改)(?:\*\*)?\s*[：:]\s*(?:\*\*)?\s*(.*)$/i;
 
 function isEmptyScopeValue(text) {
-  const cleaned = String(text ?? '').replace(/^\s*[-*+]\s+/, '').trim().replace(/[。.;；\s]+$/, '').trim();
+  const cleaned = String(text ?? '')
+    .replace(/^\s*[-*+]\s+/, '')
+    .replace(/^\s*[*_]+|[*_]+\s*$/g, '')
+    .trim()
+    .replace(/[。.;；\s]+$/, '')
+    .trim();
   return !cleaned || EMPTY_ITEMS.has(cleaned.toLowerCase());
 }
 
@@ -283,7 +288,7 @@ export function parsePrBodyScope(body) {
       const nextIndent = /^\s*/.exec(next)[0].length;
       if (nextIndent <= baseIndent) break;
       const trimmed = next.trim();
-      if (!isEmptyScopeValue(trimmed)) pushUnique(target, /^[-*+]\s+/.test(trimmed) ? trimmed : `- ${trimmed}`);
+      if (!isEmptyScopeValue(trimmed)) pushUnique(target, `- ${trimmed.replace(/^[-*+]\s+/, '')}`);
       i = j;
     }
   }
@@ -296,14 +301,14 @@ export function parsePrBodyScope(body) {
       if (secCode[i]) continue;
       const trimmed = secLines[i].trim();
       if (!trimmed || isEmptyScopeValue(trimmed)) continue;
-      pushUnique(notDoLines, /^[-*+]\s+/.test(trimmed) ? trimmed : `- ${trimmed}`);
+      pushUnique(notDoLines, `- ${trimmed.replace(/^[-*+]\s+/, '')}`);
     }
   }
 
   const scope = includeLines.length ? includeLines.join('\n') : null;
   const notDo = notDoLines.length ? notDoLines.join('\n') : null;
   const scopePatterns = scope ? toScopePatterns(scope) : [];
-  const notDoPatterns = notDo ? toScopePatterns(notDo) : [];
+  const notDoPatterns = notDo ? toScopePatterns(notDo, { ignoreNegation: true }) : [];
   return { scope, notDo, scopePatterns, notDoPatterns, hasScope: Boolean(scope || notDo) };
 }
 
@@ -787,17 +792,18 @@ export function toTestHelperGlob(glob) {
  * 「范围」段 → 路径与 glob。每个列表项取「文件格」:冒号前有反引号时,冒号前的全收、冒号后的说明只收带 `/` 或 `*` 的词;
  * 冒号前没有反引号时收冒号后的;没有冒号时,整行只列了文件就全收,否则只收带 `/` 或 `*` 的词。「不改 / 除了」等否定语境之后的不收。
  */
-export function toScopePatterns(scopeText) {
+export function toScopePatterns(scopeText, { ignoreNegation = false } = {}) {
   const scope = [];
+  const stripNeg = (s) => (ignoreNegation ? s : beforeNegation(s));
   for (const line of String(scopeText ?? '').split('\n')) {
     if (!/^\s*[-*]\s+/.test(line)) continue;
     const body = line.replace(/^\s*[-*]\s+/, '');
     const [head, rest] = splitHead(body);
     let tokens;
-    if (head !== null && backticked(head).some(Boolean)) tokens = [...backticked(head).filter(Boolean), ...backticked(beforeNegation(rest)).filter(isPathLike)];
-    else if (head !== null) tokens = backticked(beforeNegation(rest)).filter(Boolean);
+    if (head !== null && backticked(head).some(Boolean)) tokens = [...backticked(head).filter(Boolean), ...backticked(stripNeg(rest)).filter(isPathLike)];
+    else if (head !== null) tokens = backticked(stripNeg(rest)).filter(Boolean);
     else if (onlyTicks(body)) tokens = backticked(body).filter(Boolean);
-    else tokens = backticked(beforeNegation(body)).filter(isPathLike);
+    else tokens = backticked(stripNeg(body)).filter(isPathLike);
     for (const t of tokens.flatMap(expandBraces)) {
       const p = t.replace(/^\.\//, '');
       if (p.startsWith('/') || p.split('/').includes('..')) continue;
@@ -995,7 +1001,7 @@ export function readTaskIssue({ repo, pr, prBody, prTitle = '', prComments = [],
   if (!node) {
     const tried = picked.candidates.length > 0;
     const unreadable = readFailed || (tried && material.requests && !material.excluded.some((e) => e.reason === '维护者确认 issue'));
-    if (!locateOnly && !unreadable) {
+    if (!locateOnly && !unreadable && !material.gaps.length) {
       const prScope = parsePrBodyScope(prBody);
       if (prScope.hasScope) {
         const prSections = toPrHeadingSections(prBody);
@@ -1261,7 +1267,7 @@ export function toTaskBoundary(material) {
     ...(fromPrBody ? {
       via: 'pr-body',
       scopePatterns: material.derived?.scopePatterns ?? material.issue?.scopePatterns ?? [],
-      notDoPatterns: material.issue?.notDoPatterns ?? (material.issue?.sections?.不做 ? toScopePatterns(material.issue.sections.不做) : []),
+      notDoPatterns: material.issue?.notDoPatterns ?? (material.issue?.sections?.不做 ? toScopePatterns(material.issue.sections.不做, { ignoreNegation: true }) : []),
       alwaysInScope: Array.isArray(material.issue?.alwaysInScope) ? material.issue.alwaysInScope : [],
       stagePr: material.issue?.stagePr === true || (material.derived?.scopeOutside === null && /阶段合并 PR/.test(material.derived?.scopeNote ?? '')),
     } : {}),

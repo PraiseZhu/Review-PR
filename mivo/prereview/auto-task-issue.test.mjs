@@ -290,4 +290,14 @@ test('#275 SC4 正文「包含 / 不包含」都为空:留一条提问评论且�
   assert.equal(rDry.outcome, 'format');
   assert.deepEqual(rDry.dryRunActions, ['pr-scope-question:comment']);
   assert.deepEqual(dryWorld.writes(), []);
+
+  // 预审回归(P2 #5):taskIssue.mode=observe 且 autoIssue.mode=off 时只读观察、不发评论不拦 PR
+  const observeWorld = makeWorld({
+    features: { mode: 'observe', autoIssue: { ...DEFAULT_AUTO_ISSUE, mode: 'off' } },
+    body: EMPTY_SCOPE_BODY,
+  });
+  const rObserve = observeWorld.gate();
+  assert.equal(rObserve.outcome, 'review');
+  assert.equal(rObserve.gate?.taskScope, undefined);
+  assert.deepEqual(observeWorld.calls, [], 'observe+off 下一次 GitHub 都不读也不写');
 });

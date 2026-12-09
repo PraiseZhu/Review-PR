@@ -1262,7 +1262,7 @@ function ensureTaskIssue(ctx, task, live, result) {
   const cfg = features.autoIssue;
   if (features.mode === 'off') return;
   if (cfg.exemptHeadPrefixes.some((prefix) => String(live.meta?.headRefName ?? '').startsWith(prefix))) return;
-  const askScope = cfg.mode === 'off';
+  const askScope = features.mode === 'enforce' && cfg.mode === 'off';
   if (askScope && hasPrBodyScope(live.meta?.body ?? '')) return;
   if (!askScope && cfg.mode !== 'enforce') return;
   const repo = CONFIG.targetRepo;

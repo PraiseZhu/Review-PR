@@ -199,3 +199,75 @@ test('SC5:新仓 handoff.mode=observe,PR 带交接文件且与改动对不上时
   );
   assert.equal(checkedEnforce.findings.length, 1, 'enforce 模式下照常保留');
 });
+
+test('预审回归:关联 issue 查询失败有 gaps 时不兜底到 PR 正文,保持 fail-closed', () => {
+  const prBody = 'Closes #12\n\n### 范围\n- 本 PR 包含：`modules/a/**`\n- 明确不包含：`modules/b/**`\n';
+  const failGh = () => ({ ok: false, status: 1, stdout: '', stderr: 'HTTP 502' });
+  const material = readTaskIssue({
+    repo: NEW_REPO, pr: 42, prBody, baseRefName: 'main', files: ['modules/a/index.ts', 'modules/c/x.ts'],
+    mode: 'enforce', ghFn: failGh,
+  });
+  assert.equal(material.via, null);
+  assert.equal(material.issue, null);
+  assert.ok(material.gaps.length > 0);
+  assert.equal(isTaskBoundaryActive(material), false);
+  const out = splitBeyondTask({
+    findings: [finding({ key: '666666666666', severity: 'P1', path: 'modules/c/x.ts' })],
+    boundary: toTaskBoundary(material),
+  });
+  assert.equal(out.findings.length, 1, '读关联失败时不得凭 PR 正文免除阻断');
+  assert.equal(out.beyond.length, 0);
+});
+
+test('预审回归:明确不包含/不做以否定词开头、+ 列表项、加粗冒号空字段、跨 notDo 与范围外的 instances 均正确判定', () => {
+  // P2 #2: 明确不包含以「不改」开头时仍提取反引号路径
+  const negScope = parsePrBodyScope([
+    '### 范围',
+    '- 本 PR 包含：`modules/**`',
+    '- 明确不包含：不改 `modules/b/**`；不动 `modules/legacy/**`',
+  ].join('\n'));
+  assert.deepEqual(negScope.scopePatterns, ['modules/**']);
+  assert.deepEqual(negScope.notDoPatterns, ['modules/b/**', 'modules/legacy/**']);
+
+  // P2 #3: 冒号在加粗内或值被加粗包裹的空字段判为未填
+  assert.equal(hasPrBodyScope('### 范围\n- **本 PR 包含：**\n- **明确不包含：**\n'), false);
+  assert.equal(hasPrBodyScope('### 范围\n- **本 PR 包含**：**无**\n- **明确不包含**：*暂无*\n'), false);
+  const boldFilled = parsePrBodyScope('### 范围\n- **本 PR 包含：** `modules/a/**`\n- **明确不包含：**\n');
+  assert.equal(boldFilled.hasScope, true);
+  assert.deepEqual(boldFilled.scopePatterns, ['modules/a/**']);
+
+  // P2 #4: + 列表项在子列表与「不做」小节里均可提取路径
+  const plusScope = parsePrBodyScope([
+    '### 范围',
+    '- 本 PR 包含：',
+    '  + `modules/a/**`',
+    '### 不做',
+    '+ 不改 `modules/b/**`',
+  ].join('\n'));
+  assert.deepEqual(plusScope.scopePatterns, ['modules/a/**']);
+  assert.deepEqual(plusScope.notDoPatterns, ['modules/b/**']);
+
+  // P2 #6: path 在 notDo、instances 在范围外(所有位置都在本 PR 范围外)→ 归为范围外
+  const material = readTaskIssue({
+    repo: NEW_REPO, pr: 42,
+    prBody: '- 本 PR 包含：`modules/**`\n- 明确不包含：不改 `modules/b/**`\n',
+    baseRefName: 'main', files: ['modules/a/index.ts', 'modules/b/y.ts', 'scripts/x.mjs'],
+    mode: 'enforce', ghFn: NO_CLOSING,
+  });
+  const boundary = toTaskBoundary(material);
+  const out = splitBeyondTask({
+    findings: [
+      finding({
+        key: '777777777777', severity: 'P1', path: 'modules/b/y.ts',
+        instances: [{ path: 'scripts/x.mjs', line: 1 }],
+      }),
+      finding({
+        key: '888888888888', severity: 'P1', path: 'modules/b/y.ts',
+        instances: [{ path: 'modules/a/index.ts', line: 1 }],
+      }),
+    ],
+    boundary,
+  });
+  assert.deepEqual(out.beyond.map((f) => f.key), ['777777777777'], '全部位置均在范围外或明确不包含内时移出阻断');
+  assert.deepEqual(out.findings.map((f) => f.key), ['888888888888'], '只要有一个实例落在本 PR 范围内就保留阻断');
+});

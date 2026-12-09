@@ -317,15 +317,15 @@ function isOutsidePrBodyScope(finding, boundary) {
   const paths = [finding?.path, ...(finding?.instances ?? []).map((i) => i?.path)].filter(Boolean);
   if (!paths.length) return false;
   const notDoPatterns = Array.isArray(boundary.notDoPatterns) ? boundary.notDoPatterns : [];
-  if (notDoPatterns.length && paths.every((p) => notDoPatterns.some((pat) => matchesScope(p, pat)))) return true;
   const scopePatterns = Array.isArray(boundary.scopePatterns) ? boundary.scopePatterns : [];
-  if (!scopePatterns.length) return false;
+  if (!notDoPatterns.length && !scopePatterns.length) return false;
   const allowed = [...scopePatterns, ...(Array.isArray(boundary.alwaysInScope) ? boundary.alwaysInScope : [])];
   const inScope = (p) => {
     const norm = String(p).replace(/^\.\//, '');
     return norm === 'node_modules' || norm.startsWith('node_modules/') || allowed.some((pat) => matchesScope(norm, pat));
   };
-  return paths.every((p) => !inScope(p));
+  const isOutside = (p) => notDoPatterns.some((pat) => matchesScope(p, pat)) || (scopePatterns.length > 0 && !inScope(p));
+  return paths.every(isOutside);
 }
 
 export function splitBeyondTask({ findings = [], boundary = null, previousBlocking = [], reportedKeys = [], previousUnknown = false, fileExists = () => true }) {
