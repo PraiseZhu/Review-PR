@@ -149,10 +149,11 @@ export function readGitHubState(manifest) {
   const environment = environments.some(({ name }) => name === envName)
     ? request(api('GET', destination + '/environments/' + envName)) : null;
   const environmentRoot = destination + '/environments/' + envName;
+  const oldVariables = fromList(source + '/actions/variables', 'variables');
+  const newVariables = fromList(destination + '/actions/variables', 'variables');
+  const watchdogVariable = newVariables.find(({ name }) => name === 'MIVO_REVIEW_WATCHDOG_ISSUE')?.value;
   return {
-    oldRules, newRules, environment,
-    oldVariables: fromList(source + '/actions/variables', 'variables'),
-    newVariables: fromList(destination + '/actions/variables', 'variables'),
+    oldRules, newRules, environment, oldVariables, newVariables,
     oldLabels: fromList(source + '/labels'),
     newLabels: fromList(destination + '/labels'),
     secrets: fromList(destination + '/actions/secrets', 'secrets'),
@@ -162,7 +163,8 @@ export function readGitHubState(manifest) {
     ...(merge ? {
       oldWorkflows: fromList(source + '/actions/workflows', 'workflows'),
       newWorkflows: fromList(destination + '/actions/workflows', 'workflows'),
-      issues: fromList(destination + '/issues?state=all', null).filter(({ title }) => title === watchdogTitle),
+      issues: fromList(destination + '/issues?state=all', null)
+        .filter(({ number, title }) => title === watchdogTitle || String(number) === watchdogVariable),
       orgSecrets: fromList(destination + '/actions/organization-secrets', 'secrets'),
     } : {}),
   };
@@ -304,8 +306,15 @@ export function toGitHubPlan(manifest, state) {
 }
 
 export const REVIEW_SKILL_REPO = 'PraiseZhu/Review-PR';
-const watchdogTitle = 'Mivo 审查机看门狗状态';
-const watchdogMarker = '<!-- mivo-review-cutover:watchdog -->';
+// 新仓 review-watchdog.yml 只认这个标题、还开着、正文带这一行的 issue（.github/mivo-review/review-watchdog.mjs 的
+// STATUS_ISSUE_TITLE、STATE_HEADING、checkStatusIssue）。看门狗每次写状态都整段重写正文，下面的标记会被冲掉，
+// 重跑只按 MIVO_REVIEW_WATCHDOG_ISSUE 或标题认 issue，标记只留作「本脚本建的」来历。
+const watchdogTitle = '审查前置看门狗状态';
+const watchdogHeading = '看门狗状态(review-watchdog.yml 读写,请勿手改):';
+const watchdogBody = '<!-- mivo-review-cutover:watchdog -->\n' + watchdogHeading;
+const watchdogProblem = (issue) => issue.pull_request ? '不是 issue' : issue.title !== watchdogTitle ? '标题不是「' + watchdogTitle + '」'
+  : issue.state !== 'open' ? '已关闭' : !String(issue.body ?? '').replace(/\r\n/g, '\n').includes(watchdogHeading)
+    ? '正文里没有「' + watchdogHeading + '」这一行' : null;
 const auditFiles = ['review-pr.yml', 'review-model-check.yml', 'review-watchdog.yml'];
 const slackFiles = ['merge-thanks.yml', 'slack-issue-inbound.yml'];
 const shaPattern = /^[0-9a-f]{40}$/;
@@ -443,13 +452,16 @@ export function toMergeGitHubPlan(manifest, state, { skillSha, reviewPr, slackPr
       { name: readyLabel, color: '1d76db', description: '审查机已确认当前提交可交合并伙伴' }].filter(({ name }) => ownsLabel(profile, name.toLowerCase()) &&
       !state.newLabels.some((label) => label.name.toLowerCase() === name.toLowerCase())),
   }).filter(({ target }) => target !== 'MIVO_REVIEW_MODE');
-  const issues = state.issues.filter(({ state, body }) => state === 'open' && body?.includes(watchdogMarker));
-  if (issues.length > 1 || issues.some(({ number, pull_request }) => !Number.isSafeInteger(number) || pull_request)) throw new Error('看门狗 issue 无法唯一核对');
-  const watchdog = issues[0];
   const currentWatchdog = state.newVariables.find(({ name }) => name === 'MIVO_REVIEW_WATCHDOG_ISSUE')?.value;
-  if (currentWatchdog && String(watchdog?.number) !== currentWatchdog) throw new Error('新仓看门狗变量已经指向非本次迁移创建的 issue');
+  const issues = currentWatchdog ? state.issues.filter(({ number }) => String(number) === currentWatchdog)
+    : state.issues.filter(({ title, state, pull_request }) => title === watchdogTitle && state === 'open' && !pull_request);
+  if (issues.length > 1 || issues.some(({ number }) => !Number.isSafeInteger(number))) throw new Error('看门狗 issue 无法唯一核对');
+  const watchdog = issues[0];
+  if (currentWatchdog && !watchdog) throw new Error('新仓看门狗变量指向的 #' + currentWatchdog + ' 读不到');
+  const problem = watchdog && watchdogProblem(watchdog);
+  if (problem) throw new Error('看门狗认不了 #' + watchdog.number + '（' + problem + '），不修改任何设置');
   const watchdogSteps = watchdog ? [variableStep(newRoot, state.newVariables, 'MIVO_REVIEW_WATCHDOG_ISSUE', String(watchdog.number))] : [
-    toStep('看门狗 issue', watchdogTitle, null, '开启', api('POST', newRoot + '/issues', { title: watchdogTitle, body: watchdogMarker }),
+    toStep('看门狗 issue', watchdogTitle, null, '开启', api('POST', newRoot + '/issues', { title: watchdogTitle, body: watchdogBody }),
       { ...api('PATCH', newRoot + '/issues', { state: 'closed' }), responseId: 'number' }),
     variableStep(newRoot, state.newVariables, 'MIVO_REVIEW_WATCHDOG_ISSUE', '<本次新建 issue>'),
   ];
@@ -500,7 +512,7 @@ export function executeMergeGitHub(operation, manifest, memory) {
     operation = { ...operation, body: { ...operation.body, value: String(memory.watchdog) } };
   }
   const result = executeGitHub(operation, manifest);
-  if (operation.body?.body === watchdogMarker) memory.watchdog = result?.number;
+  if (operation.body?.body === watchdogBody) memory.watchdog = result?.number;
   return result;
 }
 

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { toManifest } from './cutover-lib.mjs';
-import { mergeChecks, readCutoverPr, readReviewSkillSha, readyLabel, toMergeGitHubPlan, toReviewShutdown, undoGitHub } from './cutover-apply-github.mjs';
+import { executeMergeGitHub, mergeChecks, readCutoverPr, readReviewSkillSha, readyLabel, toMergeGitHubPlan, toReviewShutdown, undoGitHub } from './cutover-apply-github.mjs';
 import { checkRouterRelease, executeMini, hasMergePolicyRepo, miniPlist, prepareMiniStep, readMergeMini, toLiveMiniStep, toMergePolicyShutdownStep, toMonitorScript, toSweeperScript, undoMini } from './cutover-apply-mini.mjs';
 import { readJournal, runMergeCutover, runRollback } from './cutover-apply.mjs';
 import { toRunnerBatch, waitForSeats } from './cutover-apply-server.mjs';
@@ -35,6 +35,22 @@ const asReadBack = (rule, extra = {}) => ({ ...rule, rules: rule.rules.map((entr
 const workflows = (names, state) => names.map((file) => ({ path: '.github/workflows/' + file, state }));
 const vars = (values) => Object.entries(values).map(([name, value]) => ({ name, value }));
 const labels = (names) => names.map((name) => ({ name, color: 'cccccc' }));
+// 摘自 xindong/cindy-mivo-plugin@1c24b692 的 .github/mivo-review/review-watchdog.mjs：checkStatusIssue 原样，
+// parseStateFromBody 只留决定 ok 的那段。换仓脚本建出、重跑认出的 issue 都要过这套规则，看门狗才肯读写。
+const STATUS_ISSUE_TITLE = '审查前置看门狗状态';
+const STATE_HEADING = '看门狗状态(review-watchdog.yml 读写,请勿手改):';
+const parseStateFromBody = (body) => ({ ok: String(body ?? '').replace(/\r\n/g, '\n').indexOf(STATE_HEADING) >= 0 });
+function checkStatusIssue(issue) {
+  if (!issue || typeof issue !== 'object' || issue.pull_request) return '不是 issue';
+  if (issue.title !== STATUS_ISSUE_TITLE) return `标题不是「${STATUS_ISSUE_TITLE}」`;
+  if (issue.state !== 'open') return '已关闭';
+  if (!parseStateFromBody(issue.body).ok) return `正文里没有「${STATE_HEADING}」这一行`;
+  return null;
+}
+// 看门狗写过一次后的样子（照 2026-12-09 新仓 #79 的实际正文缩写）：正文整段重写，换仓脚本留的标记已经没了。
+const watchdogWritten = (number) => ({ number, state: 'open', title: STATUS_ISSUE_TITLE,
+  body: '这个 issue 由 `.github/workflows/review-watchdog.yml` 自动维护,记录 Mini 前置审查心跳看门狗的状态。\n\n- 当前状态:健康\n\n' +
+    STATE_HEADING + '\n\n```json\n{"status":"healthy","since":"2026-12-09T10:51:13.473Z","slackDeliveredAt":null}\n```\n' });
 
 function fixture() {
   return { oldRules: [{ name: 'never copy' }], newRules: [{ name: 'trunk-guard' }, { name: 'mivo-team-boundaries' }],
@@ -109,9 +125,61 @@ test('SC3: repeated GitHub stage preserves live mode and produces no writes', ()
   state.branchPolicies = [{ id: 1, name: 'main', type: 'branch' }];
   state.secrets = ['LITELLM_CREDENTIALS_JSON', 'PRAISEBUILD_PRIVATE_KEY', 'PRAISEREVIEW_PRIVATE_KEY'].map((name) => ({ name }));
   state.environmentSecrets = ['MIVO_SLACK_BOT_TOKEN', 'MIVO_CHANGELOG_PAT', 'MIVO_CHANGELOG_LLM_KEY'].map((name) => ({ name }));
-  state.issues = [{ number: 50, state: 'open', body: '<!-- mivo-review-cutover:watchdog -->' }];
+  state.issues = [watchdogWritten(50)];
   const merged = { head, merged: true };
   assert.ok(toMergeGitHubPlan(manifest, state, { skillSha, reviewPr: merged, slackPr: merged }).every(({ skip }) => skip));
+});
+
+test('看门狗 issue：换仓脚本建出的 issue 看门狗认得；看门狗重写正文后重跑仍按变量或标题认出，不重建', () => {
+  const prs = { skillSha, reviewPr: { head }, slackPr: { head } };
+  // 按步骤认：建或改看门狗 issue、建或改 MIVO_REVIEW_WATCHDOG_ISSUE 都要算进来（改已有变量的 PATCH 正文里没有 name）。
+  const touchesWatchdog = ({ skip, action, target, operation }) => !skip && (action === '看门狗 issue' ||
+    target.endsWith('/MIVO_REVIEW_WATCHDOG_ISSUE') || /\/issues(\/\d+)?$/.test(operation?.endpoint ?? ''));
+  for (const [target, endpoint] of [['repos/' + newRepo + '/MIVO_REVIEW_WATCHDOG_ISSUE', 'repos/' + newRepo + '/actions/variables/MIVO_REVIEW_WATCHDOG_ISSUE'],
+    ['repos/' + newRepo + '/issues/79', 'repos/' + newRepo + '/issues/79']]) {
+    assert.ok(touchesWatchdog({ skip: false, action: '变量', target, operation: { method: 'PATCH', endpoint, body: { value: '80' } } }), endpoint);
+  }
+  const watchdogOps = (state) => toMergeGitHubPlan(manifest, state, prs).filter(touchesWatchdog).map(({ operation }) => operation);
+  const [create, assign, ...rest] = watchdogOps(fixture());
+  assert.deepEqual([create.method, assign.body.value, rest], ['POST', '<本次新建 issue>', []]);
+  assert.equal(checkStatusIssue({ number: 83, state: 'open', ...create.body }), null, '首跑建出的 issue 要过看门狗的校验');
+
+  const withVariable = (value, issues) => ({ ...fixture(), newVariables: vars({ MIVO_REVIEW_WATCHDOG_ISSUE: value }), issues });
+  assert.deepEqual(watchdogOps(withVariable('79', [watchdogWritten(79)])), [], '变量已指向看门狗写过的 issue：不另建、不改');
+  const closed = { ...watchdogWritten(12), state: 'closed' };
+  assert.deepEqual(watchdogOps({ ...fixture(), issues: [closed, watchdogWritten(79)] }).map(({ method, body }) => [method, body.value]),
+    [['POST', '79']], '建了 issue 还没写变量就中断：按标题认出开着的那个，只补变量');
+  assert.throws(() => watchdogOps({ ...fixture(), issues: [watchdogWritten(79), watchdogWritten(80)] }), /无法唯一核对/);
+  for (const [issues, reason] of [
+    [[{ ...watchdogWritten(79), title: 'Mivo 审查机看门狗状态' }], /看门狗认不了 #79（标题不是「审查前置看门狗状态」）/],
+    [[{ ...watchdogWritten(79), state: 'closed' }], /看门狗认不了 #79（已关闭）/],
+    [[{ ...watchdogWritten(79), body: '<!-- mivo-review-cutover:watchdog -->' }], /看门狗认不了 #79（正文里没有/],
+    [[], /指向的 #79 读不到/],
+  ]) assert.throws(() => watchdogOps(withVariable('79', issues)), reason);
+});
+
+test('看门狗 issue：首跑建 issue 后把 GitHub 回的编号写进 MIVO_REVIEW_WATCHDOG_ISSUE', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'watchdog-issue-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const log = path.join(dir, 'calls.log');
+  fs.writeFileSync(path.join(dir, 'gh'), '#!/bin/sh\nprintf "%s %s " "$3" "$4" >> "$GH_LOG"\ncat >> "$GH_LOG"\necho >> "$GH_LOG"\n' +
+    'case "$4" in */issues) echo \'{"number":83}\' ;; esac\nexit 0\n', { mode: 0o755 });
+  const saved = { PATH: process.env.PATH, GH_LOG: process.env.GH_LOG };
+  t.after(() => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  Object.assign(process.env, { PATH: dir + path.delimiter + process.env.PATH, GH_LOG: log });
+  const ops = toMergeGitHubPlan(manifest, fixture(), { skillSha, reviewPr: { head }, slackPr: { head } }).map(({ operation }) => operation)
+    .filter((operation) => operation?.endpoint?.endsWith('/issues') || operation?.body?.name === 'MIVO_REVIEW_WATCHDOG_ISSUE');
+  const memory = {};
+  for (const operation of ops) executeMergeGitHub(operation, manifest, memory);
+  assert.equal(memory.watchdog, 83);
+  assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => line.split(' ').slice(0, 2).join(' ')),
+    ['POST repos/' + newRepo + '/issues', 'POST repos/' + newRepo + '/actions/variables']);
+  assert.match(fs.readFileSync(log, 'utf8'), /"name":"MIVO_REVIEW_WATCHDOG_ISSUE","value":"83"/);
 });
 
 test('SC4/SC12: read only, rejects unsafe PR and missing profile', () => {
