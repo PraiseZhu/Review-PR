@@ -201,7 +201,7 @@ export function buildReviewPrompt({ spec, repo, ctx, scope, workdir, inputs, tie
     SEVERITY,
     '',
     PRODUCT_INTENT,
-    ...(isTaskIssueInPrompt(taskIssue) ? [TASK_ISSUE_INTENT_NOTE] : []),
+    ...(isTaskIssueInPrompt(taskIssue) && taskIssue.via !== 'pr-body' ? [TASK_ISSUE_INTENT_NOTE] : []),
     '',
     deferralSection(deferrals),
     ...(rulings.length ? ['', rulingSection(rulings)] : []),

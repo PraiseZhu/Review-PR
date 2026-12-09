@@ -325,3 +325,59 @@ test('SC4:位置条数超上限被截断 → 结果包不写 locationFiles,下�
     } finally { rmSync(work, { recursive: true, force: true }); }
   }
 });
+
+test('#275:PR 正文范围(via=pr-body,trust=author)激活范围外不挡合并,且新仓 handoff observe 抑制交接文件 P2', () => {
+  const { work } = setup({ findings: [finding({ severity: 'P1', path: 'src/a.ts', evidence: [{ path: 'src/a.ts', line: 2 }] })] });
+  try {
+    const repo = join(work, 'repo');
+    mkdirSync(join(repo, 'modules', 'canvas', 'docs', 'pr', '7'), { recursive: true });
+    writeFileSync(join(repo, 'modules', 'canvas', 'docs', 'pr', '7', 'review.md'), '# review\nstale\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-q', '-m', 'add handoff');
+    const head = git(repo, 'rev-parse', 'HEAD');
+    const handoffPath = 'modules/canvas/docs/pr/7/review.md';
+    writeFileSync(join(work, 'input', 'pr.diff'), [
+      DIFF,
+      `diff --git a/${handoffPath} b/${handoffPath}`,
+      `--- a/${handoffPath}`,
+      `+++ b/${handoffPath}`,
+      '@@ -1,1 +1,2 @@',
+      ' # review',
+      '+stale',
+    ].join('\n'));
+    const prBodyMaterial = {
+      version: 1, mode: 'enforce', status: 'read', ref: null, via: 'pr-body', note: '取自 PR 正文范围', warnings: [], gaps: [],
+      issue: {
+        ref: null, source: 'pr-body', trust: 'author', trustLabel: '作者陈述', trustNote: '取自 PR 正文「本 PR 包含 / 明确不包含」',
+        scopePatterns: ['modules/a/**'], notDoPatterns: ['modules/b/**'], alwaysInScope: ['modules/canvas/docs/pr/7/'], stagePr: false,
+        sections: { 目标: '仅改 a', 范围: '- 本 PR 包含：`modules/a/**`', 不做: '- 明确不包含：`modules/b/**`' }, scList: [], decided: [],
+      },
+      parent: null, derived: { scopeOutside: ['src/a.ts'], scopePatterns: ['modules/a/**'], blackboxSc: [], depsOpen: [] }, truncated: [],
+    };
+    const file = join(work, 'input', 'task-issue.json');
+    writeFileSync(file, JSON.stringify(prBodyMaterial));
+    const statePath = join(work, 'state.json');
+    const state = JSON.parse(readFileSync(statePath, 'utf8'));
+    writeFileSync(statePath, JSON.stringify({
+      ...state,
+      input: { ...state.input, targetRepo: 'xindong/cindy-mivo-plugin', workflowRepo: 'xindong/cindy-mivo-plugin', head },
+      context: { ...state.context, evidence: { ...state.context.evidence, head } },
+      handoff: { featureMode: 'observe', facts: null, review: null },
+      taskIssue: { mode: 'enforce', file, summary: { ref: null, via: 'pr-body', source: 'pr-body', trust: 'author', status: 'read', scList: [], parent: null, baseRef: 'main', truncated: [] } },
+    }));
+    writeFileSync(join(work, 'answer.json'), JSON.stringify({
+      report: REPORT,
+      findings: [
+        finding({ severity: 'P1', title: '范围外文件问题', path: 'src/a.ts', evidence: [{ path: 'src/a.ts', line: 2 }] }),
+        finding({ severity: 'P2', title: '交接文件与改动对不上', path: handoffPath, evidence: [{ path: handoffPath, line: 2 }] }),
+      ],
+    }));
+    const result = publish(work);
+    assert.equal(result.reviewClean, true);
+    assert.deepEqual(result.mivo.findings, []);
+    assert.equal(result.mivo.beyondTask.length, 1);
+    assert.equal(result.mivo.beyondTask[0].path, 'src/a.ts');
+    assert.equal(result.mivo.taskIssue.source, 'pr-body');
+    assert.equal(result.mivo.taskIssue.trust, 'author');
+  } finally { rmSync(work, { recursive: true, force: true }); }
+});

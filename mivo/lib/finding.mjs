@@ -241,18 +241,23 @@ function matchPlanQuote(quote, lines) {
  *   planText 是计划方原文按依据分开的行(task-issue.mjs toTaskIssuePlanText)
  * @returns {{beyond:boolean, basis:string|null, note:string|null}}
  */
-export function classifyBeyondTask(item, { planText, previousOpen = [], previousUnknown = false }) {
+export function classifyBeyondTask(item, { planText, previousOpen = [], previousUnknown = false, via = null, isOutsideScope = null }) {
   const basis = BEYOND_TASK.includes(item?.beyondTask) ? item.beyondTask : 'none';
   const keep = (note) => ({ beyond: false, basis: null, note });
-  if (basis === 'none') return keep(null);
+  const outsidePrScope = via === 'pr-body' && ['P1', 'P2'].includes(item?.severity) && typeof isOutsideScope === 'function' && isOutsideScope(item);
+  if (basis === 'none' && !outsidePrScope) return keep(null);
   if (!['P1', 'P2'].includes(item.severity)) return keep('声称任务范围外,但 P0 不论范围都阻断');
-  if ((item.supersedes ?? null) !== null || (item.seenRounds ?? 1) > 1) return keep('声称任务范围外,但上一轮已经阻断过这条问题,照常阻断');
-  if (previousUnknown) return keep('声称任务范围外,但上一轮的审查结果读不到,无法确认不是上一轮挡过的问题,照常阻断');
-  if (item.evidenceComplete !== true || item.evidenceRegular !== true || item.locationsTruncated === true) return keep('声称任务范围外,但证据不完整(证据为空、有位置在本轮版本上找不到或不是普通文件、或位置条数超上限被截断),照常阻断');
+  const prefix = basis === 'none' ? '位于 PR 正文范围外' : '声称任务范围外';
+  if ((item.supersedes ?? null) !== null || (item.seenRounds ?? 1) > 1) return keep(`${prefix},但上一轮已经阻断过这条问题,照常阻断`);
+  if (previousUnknown) return keep(`${prefix},但上一轮的审查结果读不到,无法确认不是上一轮挡过的问题,照常阻断`);
+  if (item.evidenceComplete !== true || item.evidenceRegular !== true || item.locationsTruncated === true) return keep(`${prefix},但证据不完整(证据为空、有位置在本轮版本上找不到或不是普通文件、或位置条数超上限被截断),照常阻断`);
   const touched = new Set([item.path, ...(item.evidence ?? []).map((e) => e?.path), ...(item.instances ?? []).map((i) => i?.path)].filter(Boolean).map(toPathKey));
-  if (previousOpen.some((p) => !Array.isArray(p?.files) || !p.files.length)) return keep('声称任务范围外,但上一轮有阻断问题本轮没有按原编号再报,而它的文件清单缺失或文件在本轮版本上已不存在、不再是普通文件(改名、删除或替换),修复轮从严,照常阻断');
-  if (previousOpen.some((p) => p.files.some((f) => touched.has(toPathKey(f))))) return keep('声称任务范围外,但上一轮这个文件有阻断问题、本轮没有按原编号再报,修复轮按文件从严,照常阻断');
+  if (previousOpen.some((p) => !Array.isArray(p?.files) || !p.files.length)) return keep(`${prefix},但上一轮有阻断问题本轮没有按原编号再报,而它的文件清单缺失或文件在本轮版本上已不存在、不再是普通文件(改名、删除或替换),修复轮从严,照常阻断`);
+  if (previousOpen.some((p) => p.files.some((f) => touched.has(toPathKey(f))))) return keep(`${prefix},但上一轮这个文件有阻断问题、本轮没有按原编号再报,修复轮按文件从严,照常阻断`);
   if (basis === 'no-worse') return item.severity === 'P2' ? { beyond: true, basis, note: null } : keep('「不比合并前差」只适用于 P2,这条是 P1,照常阻断');
+  if (outsidePrScope && (basis === 'none' || basis === 'not-do' || basis === 'accepted')) {
+    return { beyond: true, basis: basis === 'none' ? 'not-do' : basis, note: null };
+  }
   if (unitCount(item.beyondTaskQuote) < BEYOND_TASK_QUOTE_MIN) return keep(`声称任务范围外,但引用的任务 issue 原文不足 ${BEYOND_TASK_QUOTE_MIN} 个字(汉字逐个算,英文单词、标识符和路径各算一个,数字和标点不算),照常阻断`);
   const lines = { 'not-do': planText?.notDo, 'other-work': planText?.otherWork, accepted: planText?.accepted }[basis];
   const matched = matchPlanQuote(item.beyondTaskQuote, lines);
