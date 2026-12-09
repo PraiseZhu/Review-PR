@@ -31,7 +31,7 @@ const slack = ['merge-thanks.yml', 'slack-issue-inbound.yml'];
 // GitHub 读回 pull_request 规则时补上的默认字段（2026-12-08 实查 xindong/mivo-canvas-plugin 的 main-squash-only）。
 const asReadBack = (rule, extra = {}) => ({ ...rule, rules: rule.rules.map((entry) => entry.type !== 'pull_request' ? entry : { ...entry,
   parameters: { ...entry.parameters, dismissal_restriction: { allowed_actors: [], enabled: false },
-    require_extra_approval_for_unattributed_changes: false, required_reviewers: [], ...extra } }) });
+    required_reviewers: [], ...extra } }) });
 const workflows = (names, state) => names.map((file) => ({ path: '.github/workflows/' + file, state }));
 const vars = (values) => Object.entries(values).map(([name, value]) => ({ name, value }));
 const labels = (names) => names.map((name) => ({ name, color: 'cccccc' }));
@@ -68,7 +68,8 @@ test('SC3/SC11/SC12/SC13: only additive labels and rule A only; old Slack off be
   assert.deepEqual(methods.filter(({ endpoint }) => endpoint?.includes('rulesets')).map(({ body }) => body), [mergeChecks]);
   assert.deepEqual(methods.filter(({ endpoint }) => endpoint?.endsWith('/labels')).map(({ body }) => body.name), ['create', readyLabel]);
   const pullRequest = mergeChecks.rules.find(({ type }) => type === 'pull_request').parameters;
-  assert.deepEqual([mergeChecks.bypass_actors, pullRequest.required_approving_review_count, pullRequest.allowed_merge_methods], [[], 0, ['squash']]);
+  assert.deepEqual([mergeChecks.bypass_actors, pullRequest.required_approving_review_count, pullRequest.allowed_merge_methods,
+    pullRequest.require_extra_approval_for_unattributed_changes], [[], 0, ['squash'], false]);
   assert.throws(() => toMergeGitHubPlan({ ...manifest, mergeRules: [mergeChecks, formerApprovals] }, fixture(), prs), /只建 A/);
   assert.throws(() => toManifest(JSON.stringify({ ...manifestRaw, mergeRules: [mergeChecks, formerApprovals] })), /只一套/);
   assert.equal(methods.find(({ body }) => body?.name === 'MIVO_REVIEW_SKILL_SHA').body.value, skillSha);
@@ -84,6 +85,118 @@ test('SC3/SC11/SC12/SC13: only additive labels and rule A only; old Slack off be
   state.newRules[1].enforcement = 'disabled';
   state.newRules.push({ name: mergeChecks.name, body: { ...mergeChecks, enforcement: 'disabled' } });
   assert.throws(() => toMergeGitHubPlan(manifest, state, prs), /同名但内容不符/);
+});
+
+test('规则集 A 建完后读回比对：显式传 false，读回一致才继续，不符或读回失败停下报规则集名并保留 pending', async (t) => {
+  const prs = { skillSha, reviewPr: { head }, slackPr: { head } };
+  const ruleStep = toMergeGitHubPlan(manifest, fixture(), prs).find(({ action, target }) => action === '规则集' && target === mergeChecks.name);
+  const postedPrRule = ruleStep.operation.body.rules.find(({ type }) => type === 'pull_request').parameters;
+  assert.strictEqual(postedPrRule.require_extra_approval_for_unattributed_changes, false);
+
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ruleset-readback-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const log = path.join(dir, 'calls.log');
+  const postFile = path.join(dir, 'post.json');
+  const getFile = path.join(dir, 'get.json');
+  const fakeGh = () => {
+    const fs = require('node:fs');
+    const [, , method, endpoint] = process.argv.slice(2);
+    const input = process.argv.includes('--input') ? fs.readFileSync(0, 'utf8') : '';
+    fs.appendFileSync(process.env.GH_LOG, method + ' ' + endpoint + (input ? ' ' + input : '') + '\n');
+    if (method === 'POST') {
+      process.stdout.write(fs.readFileSync(process.env.GH_POST, 'utf8'));
+      return;
+    }
+    if (method === 'GET') {
+      if (process.env.GH_GET_FAIL) {
+        process.stderr.write('gh: simulated error (HTTP ' + process.env.GH_GET_FAIL + ')\n');
+        process.exit(1);
+      }
+      process.stdout.write(fs.readFileSync(process.env.GH_GET, 'utf8'));
+      return;
+    }
+    process.exit(2);
+  };
+  fs.writeFileSync(path.join(dir, 'gh'), '#!' + process.execPath + '\n(' + fakeGh.toString() + ')();\n', { mode: 0o755 });
+  const saved = { PATH: process.env.PATH, GH_LOG: process.env.GH_LOG, GH_POST: process.env.GH_POST, GH_GET: process.env.GH_GET, GH_GET_FAIL: process.env.GH_GET_FAIL };
+  t.after(() => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  Object.assign(process.env, { PATH: dir + path.delimiter + process.env.PATH, GH_LOG: log, GH_POST: postFile, GH_GET: getFile });
+  delete process.env.GH_GET_FAIL;
+
+  const rulesetsEndpoint = 'repos/' + newRepo + '/rulesets';
+  const readBackEndpoint = rulesetsEndpoint + '/29028588';
+  const runWithFollowUp = async (homeName) => {
+    const home = fs.mkdtempSync(path.join(dir, homeName));
+    const errors = [];
+    const origError = console.error;
+    console.error = (...args) => errors.push(args.join(' '));
+    let ranAfter = false;
+    let code;
+    try {
+      code = await runMergeCutover({ manifest, segment: 'github', home, installer: null, isolated: true,
+        prepare: () => null,
+        execute: (_kind, op) => executeMergeGitHub(op, manifest, {}),
+        phases: async (append) => {
+          await append('github', [ruleStep]);
+          ranAfter = true;
+        },
+      });
+    } finally {
+      console.error = origError;
+    }
+    const backupDir = path.join(home, 'mivo-prereview/cutover-backup');
+    const [entry] = fs.readdirSync(backupDir);
+    const { record } = readJournal(path.join(backupDir, entry), home);
+    return { code, ranAfter, errors: errors.join('\n'), record };
+  };
+
+  // 1. 读回与期望一致（含 GitHub 自动补的默认字段）：建完立刻 GET 读回，继续后续步骤并落盘完成记录。
+  fs.writeFileSync(postFile, JSON.stringify({ id: 29028588 }));
+  fs.writeFileSync(getFile, JSON.stringify({ id: 29028588, ...asReadBack(mergeChecks) }));
+  const ok = await runWithFollowUp('ok-');
+  assert.equal(ok.code, 0, ok.errors);
+  assert.equal(ok.ranAfter, true);
+  assert.equal(ok.record.pending, null);
+  assert.equal(ok.record.completed.length, 1);
+  assert.equal(ok.record.completed[0].undo.endpoint, readBackEndpoint);
+  const okCalls = fs.readFileSync(log, 'utf8').trim().split('\n');
+  assert.deepEqual(okCalls.map((line) => line.split(' ').slice(0, 2).join(' ')), ['POST ' + rulesetsEndpoint, 'GET ' + readBackEndpoint]);
+  assert.match(okCalls[0], /"require_extra_approval_for_unattributed_changes":false/);
+
+  // 2. 读回里 require_extra_approval_for_unattributed_changes 变成 true：停下、报出规则集名、不跑后续步骤、保留 pending。
+  fs.writeFileSync(getFile, JSON.stringify({ id: 29028588, ...asReadBack(mergeChecks, { require_extra_approval_for_unattributed_changes: true }) }));
+  assert.throws(() => executeMergeGitHub(ruleStep.operation, manifest, {}), /mivo-merge-checks.*不符/);
+  const mismatch = await runWithFollowUp('mismatch-');
+  assert.equal(mismatch.code, 1);
+  assert.equal(mismatch.ranAfter, false);
+  assert.match(mismatch.errors, /mivo-merge-checks/);
+  assert.equal(mismatch.record.completed.length, 0);
+  assert.equal(mismatch.record.pending?.target, '规则集 ' + mergeChecks.name);
+
+  // 3. 读回缺少 require_extra_approval_for_unattributed_changes 字段：同样判不符（不把缺省当 false）。
+  const omitted = asReadBack(mergeChecks);
+  delete omitted.rules.find(({ type }) => type === 'pull_request').parameters.require_extra_approval_for_unattributed_changes;
+  fs.writeFileSync(getFile, JSON.stringify({ id: 29028588, ...omitted }));
+  assert.throws(() => executeMergeGitHub(ruleStep.operation, manifest, {}), /mivo-merge-checks.*不符/);
+
+  // 4. POST 成功但读回 GET 404：停下、报规则集名、不跑后续步骤，且不得按 4xx 清掉 pending。
+  process.env.GH_GET_FAIL = '404';
+  const getFailed = await runWithFollowUp('getfail-');
+  assert.equal(getFailed.code, 1);
+  assert.equal(getFailed.ranAfter, false);
+  assert.match(getFailed.errors, /mivo-merge-checks/);
+  assert.equal(getFailed.record.completed.length, 0);
+  assert.equal(getFailed.record.pending?.target, '规则集 ' + mergeChecks.name);
+  delete process.env.GH_GET_FAIL;
+
+  // 5. POST 返回缺少有效 ID：报规则集名，拒绝继续。
+  fs.writeFileSync(postFile, JSON.stringify({}));
+  assert.throws(() => executeMergeGitHub(ruleStep.operation, manifest, {}), /mivo-merge-checks.*ID/);
 });
 
 test('SC6: rollback deletes only an unchanged rule A; any other ruleset is refused before GitHub is read', (t) => {
