@@ -12,7 +12,7 @@
     "budgetMin": 20
   },
   "handoff": {
-    "mode": "enforce"
+    "mode": "observe"
   },
   "specChange": {
     "forceFull": false
@@ -42,7 +42,7 @@
       "sync/main-into-"
     ],
     "autoIssue": {
-      "mode": "enforce",
+      "mode": "off",
       "author": "praisebuild[bot]",
       "exemptHeadPrefixes": [
         "chore/changelog-"
