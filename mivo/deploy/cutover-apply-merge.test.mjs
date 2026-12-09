@@ -170,7 +170,7 @@ test('规则集 A 建完后读回比对：显式传 false，读回一致才继�
 
   // 2. 读回里 require_extra_approval_for_unattributed_changes 变成 true：停下、报出规则集名、不跑后续步骤、保留 pending。
   fs.writeFileSync(getFile, JSON.stringify({ id: 29028588, ...asReadBack(mergeChecks, { require_extra_approval_for_unattributed_changes: true }) }));
-  assert.throws(() => executeMergeGitHub(ruleStep.operation, manifest, {}), /mivo-merge-checks.*不符/);
+  await assert.rejects(() => executeMergeGitHub(ruleStep.operation, manifest, {}), /mivo-merge-checks.*不符/);
   const mismatch = await runWithFollowUp('mismatch-');
   assert.equal(mismatch.code, 1);
   assert.equal(mismatch.ranAfter, false);
@@ -182,7 +182,7 @@ test('规则集 A 建完后读回比对：显式传 false，读回一致才继�
   const omitted = asReadBack(mergeChecks);
   delete omitted.rules.find(({ type }) => type === 'pull_request').parameters.require_extra_approval_for_unattributed_changes;
   fs.writeFileSync(getFile, JSON.stringify({ id: 29028588, ...omitted }));
-  assert.throws(() => executeMergeGitHub(ruleStep.operation, manifest, {}), /mivo-merge-checks.*不符/);
+  await assert.rejects(() => executeMergeGitHub(ruleStep.operation, manifest, {}), /mivo-merge-checks.*不符/);
 
   // 4. POST 成功但读回 GET 404：停下、报规则集名、不跑后续步骤，且不得按 4xx 清掉 pending。
   process.env.GH_GET_FAIL = '404';
@@ -196,7 +196,148 @@ test('规则集 A 建完后读回比对：显式传 false，读回一致才继�
 
   // 5. POST 返回缺少有效 ID：报规则集名，拒绝继续。
   fs.writeFileSync(postFile, JSON.stringify({}));
-  assert.throws(() => executeMergeGitHub(ruleStep.operation, manifest, {}), /mivo-merge-checks.*ID/);
+  await assert.rejects(() => executeMergeGitHub(ruleStep.operation, manifest, {}), /mivo-merge-checks.*ID/);
+});
+
+test('启用新仓工作流前等 GitHub 登记出来：延迟出现后启用成功，超时停下报文件名、不发启用请求且不留 pending', async (t) => {
+  const prs = { skillSha, reviewPr: { head }, slackPr: { head } };
+  const plan = toMergeGitHubPlan(manifest, fixture(), prs);
+  const enableThanks = plan.find(({ operation }) => operation?.endpoint === 'repos/' + newRepo + '/actions/workflows/merge-thanks.yml/enable');
+  const enableInbound = plan.find(({ operation }) => operation?.endpoint === 'repos/' + newRepo + '/actions/workflows/slack-issue-inbound.yml/enable');
+  const disableOldThanks = plan.find(({ operation }) => operation?.endpoint === 'repos/' + oldRepo + '/actions/workflows/merge-thanks.yml/disable');
+  assert.ok(enableThanks && enableInbound && disableOldThanks);
+
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'workflow-wait-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const log = path.join(dir, 'calls.log');
+  const stateFile = path.join(dir, 'state.json');
+  const fakeGh = () => {
+    const fs = require('node:fs');
+    const [, , method, endpoint] = process.argv.slice(2);
+    fs.appendFileSync(process.env.GH_LOG, method + ' ' + endpoint + '\n');
+    const state = JSON.parse(fs.readFileSync(process.env.GH_STATE, 'utf8'));
+    if (method === 'GET' && endpoint.startsWith(state.listEndpoint)) {
+      const index = Math.min(state.pollIndex, state.polls.length - 1);
+      const workflows = state.polls[index];
+      state.pollIndex += 1;
+      for (const wf of workflows) {
+        if (wf.path && wf.state !== 'deleted' && !state.registered.includes(wf.path)) state.registered.push(wf.path);
+      }
+      fs.writeFileSync(process.env.GH_STATE, JSON.stringify(state));
+      process.stdout.write(JSON.stringify([{ workflows }]));
+      return;
+    }
+    if (method === 'PUT' && endpoint.startsWith(state.newWorkflowPrefix) && endpoint.endsWith('/enable')) {
+      const file = endpoint.slice(state.newWorkflowPrefix.length, -'/enable'.length);
+      if (!state.registered.includes('.github/workflows/' + file)) {
+        process.stderr.write('gh: Not Found (HTTP 404)\n');
+        process.exit(1);
+      }
+      return;
+    }
+    if (method === 'PUT' && endpoint.startsWith(state.oldWorkflowPrefix)) return;
+    process.exit(2);
+  };
+  fs.writeFileSync(path.join(dir, 'gh'), '#!' + process.execPath + '\n(' + fakeGh.toString() + ')();\n', { mode: 0o755 });
+  const saved = { PATH: process.env.PATH, GH_LOG: process.env.GH_LOG, GH_STATE: process.env.GH_STATE };
+  t.after(() => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  Object.assign(process.env, { PATH: dir + path.delimiter + process.env.PATH, GH_LOG: log, GH_STATE: stateFile });
+
+  const listEndpoint = 'repos/' + newRepo + '/actions/workflows?per_page=100';
+  const newWorkflowPrefix = 'repos/' + newRepo + '/actions/workflows/';
+  const oldWorkflowPrefix = 'repos/' + oldRepo + '/actions/workflows/';
+  const resetMock = (polls) => {
+    if (fs.existsSync(log)) fs.rmSync(log);
+    fs.writeFileSync(stateFile, JSON.stringify({ listEndpoint, newWorkflowPrefix, oldWorkflowPrefix, pollIndex: 0, polls, registered: [] }));
+  };
+  const runSteps = async (homeName, steps, { timeoutMs = 10_000, intervalMs = 2_000 } = {}) => {
+    const home = fs.mkdtempSync(path.join(dir, homeName));
+    const errors = [];
+    const pauses = [];
+    let clock = 0;
+    const origError = console.error;
+    console.error = (...args) => errors.push(args.join(' '));
+    let ranAfter = false;
+    let code;
+    try {
+      code = await runMergeCutover({ manifest, segment: 'github', home, installer: null, isolated: true,
+        prepare: () => null,
+        execute: (_kind, op) => executeMergeGitHub(op, manifest, {}, {
+          now: () => clock,
+          pause: (ms) => { pauses.push(ms); clock += ms; },
+          timeoutMs,
+          intervalMs,
+        }),
+        phases: async (append) => {
+          await append('github', steps);
+          ranAfter = true;
+        },
+      });
+    } finally {
+      console.error = origError;
+    }
+    const backupDir = path.join(home, 'mivo-prereview/cutover-backup');
+    const [entry] = fs.readdirSync(backupDir);
+    const directory = path.join(backupDir, entry);
+    const { record } = readJournal(directory, home);
+    const calls = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [];
+    return { code, ranAfter, errors: errors.join('\n'), pauses, calls, directory, record };
+  };
+
+  // SC1：一开始工作流列表里没有（含忽略 deleted 旧条目），第 3 次才出现；等到出现再启用，不报 404。
+  resetMock([
+    [{ path: '.github/workflows/review-pr.yml', state: 'active' }],
+    [{ path: '.github/workflows/merge-thanks.yml', state: 'deleted' }],
+    [{ path: '.github/workflows/merge-thanks.yml', state: 'active' }],
+  ]);
+  const delayed = await runSteps('delayed-', [enableThanks]);
+  assert.equal(delayed.code, 0, delayed.errors);
+  assert.equal(delayed.ranAfter, true);
+  assert.equal(delayed.record.pending, null);
+  assert.equal(delayed.record.completed.length, 1);
+  assert.deepEqual(delayed.pauses, [2000, 2000]);
+  assert.deepEqual(delayed.calls, [
+    'GET ' + listEndpoint,
+    'GET ' + listEndpoint,
+    'GET ' + listEndpoint,
+    'PUT ' + newWorkflowPrefix + 'merge-thanks.yml/enable',
+  ]);
+
+  // 首次即存在（如 disabled_manually）：零等待，直接启用。
+  resetMock([[{ path: '.github/workflows/slack-issue-inbound.yml', state: 'disabled_manually' }]]);
+  const immediate = await runSteps('immediate-', [enableInbound]);
+  assert.equal(immediate.code, 0, immediate.errors);
+  assert.deepEqual(immediate.pauses, []);
+  assert.deepEqual(immediate.calls, [
+    'GET ' + listEndpoint,
+    'PUT ' + newWorkflowPrefix + 'slack-issue-inbound.yml/enable',
+  ]);
+
+  // SC2：到上限时间还没出现，停下报出文件名，不发启用请求，且不留 pending（可正常回滚）；停用老仓工作流不轮询。
+  resetMock([[{ path: '.github/workflows/review-pr.yml', state: 'active' }]]);
+  const timedOut = await runSteps('timeout-', [disableOldThanks, enableThanks], { timeoutMs: 5_000, intervalMs: 2_000 });
+  assert.equal(timedOut.code, 1);
+  assert.equal(timedOut.ranAfter, false);
+  assert.match(timedOut.errors, /merge-thanks\.yml/);
+  assert.doesNotMatch(timedOut.errors, /写入结果不确定/);
+  assert.equal(timedOut.record.pending, null);
+  assert.equal(timedOut.record.completed.length, 1);
+  assert.deepEqual(timedOut.pauses, [2000, 2000, 1000]);
+  assert.deepEqual(timedOut.calls, [
+    'PUT ' + oldWorkflowPrefix + 'merge-thanks.yml/disable',
+    'GET ' + listEndpoint,
+    'GET ' + listEndpoint,
+    'GET ' + listEndpoint,
+    'GET ' + listEndpoint,
+  ]);
+  assert.ok(!timedOut.calls.some((line) => line.startsWith('PUT ' + newWorkflowPrefix)));
+  runRollback({ directory: timedOut.directory, record: timedOut.record, undo: (op) => undoGitHub(op, manifest) });
+  assert.equal(fs.readFileSync(log, 'utf8').trim().split('\n').at(-1), 'PUT ' + oldWorkflowPrefix + 'merge-thanks.yml/enable');
 });
 
 test('SC6: rollback deletes only an unchanged rule A; any other ruleset is refused before GitHub is read', (t) => {
@@ -271,7 +412,7 @@ test('看门狗 issue：换仓脚本建出的 issue 看门狗认得；看门狗�
   ]) assert.throws(() => watchdogOps(withVariable('79', issues)), reason);
 });
 
-test('看门狗 issue：首跑建 issue 后把 GitHub 回的编号写进 MIVO_REVIEW_WATCHDOG_ISSUE', (t) => {
+test('看门狗 issue：首跑建 issue 后把 GitHub 回的编号写进 MIVO_REVIEW_WATCHDOG_ISSUE', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'watchdog-issue-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const log = path.join(dir, 'calls.log');
@@ -288,7 +429,7 @@ test('看门狗 issue：首跑建 issue 后把 GitHub 回的编号写进 MIVO_RE
   const ops = toMergeGitHubPlan(manifest, fixture(), { skillSha, reviewPr: { head }, slackPr: { head } }).map(({ operation }) => operation)
     .filter((operation) => operation?.endpoint?.endsWith('/issues') || operation?.body?.name === 'MIVO_REVIEW_WATCHDOG_ISSUE');
   const memory = {};
-  for (const operation of ops) executeMergeGitHub(operation, manifest, memory);
+  for (const operation of ops) await executeMergeGitHub(operation, manifest, memory);
   assert.equal(memory.watchdog, 83);
   assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n').map((line) => line.split(' ').slice(0, 2).join(' ')),
     ['POST repos/' + newRepo + '/issues', 'POST repos/' + newRepo + '/actions/variables']);
