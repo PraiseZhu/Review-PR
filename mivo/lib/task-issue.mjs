@@ -247,7 +247,7 @@ function isEmptyScopeValue(text) {
  * 以及「本 PR 包含」「不做 / 不包含 / 范围外」小节。
  * 忽略模板里的其它字段(如「用户可见变化」「是否影响已有调用」)和占位词(`无`、`暂无`、`—` 等)。
  */
-export function parsePrBodyScope(body) {
+export function parsePrBodyScope(body, { files = null } = {}) {
   const clean = String(body ?? '').replace(/<!--[\s\S]*?-->/g, '');
   const all = lines(clean);
   const code = toCodeMask(all);
@@ -339,8 +339,12 @@ export function parsePrBodyScope(body) {
 
   const scope = includeLines.length ? includeLines.join('\n') : null;
   const notDo = notDoLines.length ? notDoLines.join('\n') : null;
-  const scopePatterns = scope ? toScopePatterns(scope, { pathOnly: true }) : [];
-  const notDoPatterns = notDo ? toScopePatterns(notDo, { ignoreNegation: true, pathOnly: true, expandTestHelpers: false }) : [];
+  const normFiles = Array.isArray(files) ? files.map((f) => String(f).replace(/^\.\//, '')).filter(Boolean) : null;
+  const fileSet = normFiles ? new Set(normFiles) : null;
+  const rawScope = scope ? toScopePatterns(scope, { pathOnly: true, fileSet, expandTestHelpers: false }) : [];
+  const rawNotDo = notDo ? toScopePatterns(notDo, { ignoreNegation: true, pathOnly: true, fileSet, expandTestHelpers: false }) : [];
+  const scopePatterns = groundPrPatterns(rawScope, { files: normFiles, expandTestHelpers: true, requireMatch: true });
+  const notDoPatterns = groundPrPatterns(rawNotDo, { files: normFiles, expandTestHelpers: false, requireMatch: false });
   return { scope, notDo, scopePatterns, notDoPatterns, hasScope: Boolean(scope || notDo) };
 }
 
@@ -787,6 +791,7 @@ const NEGATION_RE = /不(?:改|碰|动|修改|含|包括)|除了/;
 const beforeNegation = (s) => { const m = NEGATION_RE.exec(s); return m ? s.slice(0, m.index) : s; };
 const isPathLike = (t) => !/\s/.test(t) && (t.includes('/') || t.includes('*'));
 const PR_SCOPE_FORBIDDEN_RE = /[\s#=()<>'";|:]|^\//;
+const KNOWN_ROOT_FILE_RE = /^(?:\.[A-Za-z0-9][A-Za-z0-9._-]*|[A-Za-z0-9_-][A-Za-z0-9._-]*\.(?:json|toml|ya?ml|md|mdx|txt|mjs|cjs|js|jsx|ts|tsx|mts|cts|css|scss|html|sh|bash|zsh|py|rb|go|rs|lock|ini|cfg|conf|xml|svg|env|sql|graphql|proto)|Makefile|Dockerfile|LICENSE|CODEOWNERS|Procfile|NOTICE|README)$/i;
 // PR 正文范围里的有效路径/glob:不含空白或代码/链接符号,带 `/` 或 `*`,且不是匹配全仓的裸 `*` / `**` / `**/*`。
 export const isPrScopePath = (t) => {
   const p = String(t ?? '').trim().replace(/^\.\//, '');
@@ -794,6 +799,36 @@ export const isPrScopePath = (t) => {
   if (!p.includes('/') && !p.includes('*')) return false;
   return p.replace(/[*/.]/g, '') !== '';
 };
+// PR 正文范围里的有效模式(路径/glob 或仓根文件名):有改动文件集合时根文件名按精确命中判,否则认常见根文件与点文件;排除纯符号/属性名与裸通配。
+export const isPrScopePattern = (t, fileSet = null) => {
+  const p = String(t ?? '').trim().replace(/^\.\//, '');
+  if (!p || PR_SCOPE_FORBIDDEN_RE.test(p) || p.split('/').includes('..')) return false;
+  if (p.includes('/') || p.includes('*')) return p.replace(/[*/.]/g, '') !== '';
+  return fileSet ? fileSet.has(p) : KNOWN_ROOT_FILE_RE.test(p);
+};
+
+// 用本 PR 实际改动文件校验并规范化 PR 正文提取的路径模式:
+// 1) 无尾 `/` 但确实是改动文件目录前缀的写法(如 `modules/shared`)按目录 `modules/shared/` 处理;
+// 2) requireMatch=true 时(「本 PR 包含」):若整组模式一个改动文件都匹配不上(如 `@mivo/design-system`、`integration/3d-beta`),放弃路径约束。
+function groundPrPatterns(patterns, { files = null, expandTestHelpers = false, requireMatch = false } = {}) {
+  const normFiles = Array.isArray(files) ? files.map((f) => String(f).replace(/^\.\//, '')).filter(Boolean) : null;
+  const out = [];
+  for (const raw of patterns) {
+    let p = String(raw ?? '').trim().replace(/^\.\//, '');
+    if (!p) continue;
+    if (normFiles && p.includes('/') && !p.includes('*') && !p.endsWith('/') && normFiles.some((f) => f.startsWith(`${p}/`))) {
+      p = `${p}/`;
+    }
+    if (!out.includes(p)) out.push(p);
+  }
+  if (expandTestHelpers) {
+    for (const helper of out.map(toTestHelperGlob)) if (helper && !out.includes(helper)) out.push(helper);
+  }
+  if (requireMatch && normFiles && out.length > 0 && !normFiles.some((f) => out.some((pat) => matchesScope(f, pat)))) {
+    return [];
+  }
+  return out;
+}
 const backticked = (s) => [...s.matchAll(/`([^`]+)`/g)].map((m) => m[1].trim());
 const onlyTicks = (s) => s.replace(/`[^`]+`/g, '').replace(/[\s、,，（）()新改删]/g, '') === '';
 
@@ -832,11 +867,12 @@ export function toTestHelperGlob(glob) {
  * 「范围」段 → 路径与 glob。每个列表项取「文件格」:冒号前有反引号时,冒号前的全收、冒号后的说明只收带 `/` 或 `*` 的词;
  * 冒号前没有反引号时收冒号后的;没有冒号时,整行只列了文件就全收,否则只收带 `/` 或 `*` 的词。「不改 / 除了」等否定语境之后的不收。
  */
-export function toScopePatterns(scopeText, { ignoreNegation = false, pathOnly = false, expandTestHelpers = true } = {}) {
+export function toScopePatterns(scopeText, { ignoreNegation = false, pathOnly = false, fileSet = null, expandTestHelpers = true } = {}) {
   const scope = [];
   const stripNeg = (s) => (ignoreNegation ? s : beforeNegation(s));
-  const pick = (s) => backticked(s).filter(pathOnly ? isPrScopePath : Boolean);
-  const pickPath = (s) => backticked(s).filter(pathOnly ? isPrScopePath : isPathLike);
+  const matchToken = (t) => isPrScopePattern(t, fileSet);
+  const pick = (s) => backticked(s).filter(pathOnly ? matchToken : Boolean);
+  const pickPath = (s) => backticked(s).filter(pathOnly ? matchToken : isPathLike);
   for (const line of String(scopeText ?? '').split('\n')) {
     if (!/^\s*[-*]\s+/.test(line)) continue;
     const body = line.replace(/^\s*[-*]\s+/, '');
@@ -849,7 +885,7 @@ export function toScopePatterns(scopeText, { ignoreNegation = false, pathOnly = 
     for (const t of tokens.flatMap(expandBraces)) {
       const p = t.replace(/^\.\//, '');
       if (p.startsWith('/') || p.split('/').includes('..')) continue;
-      if (pathOnly && !isPrScopePath(p)) continue;
+      if (pathOnly && !matchToken(p)) continue;
       if (!scope.includes(p)) scope.push(p);
     }
   }
@@ -1047,7 +1083,7 @@ export function readTaskIssue({ repo, pr, prBody, prTitle = '', prComments = [],
     const tried = picked.candidates.length > 0;
     const unreadable = readFailed || (tried && material.requests && !material.excluded.some((e) => e.reason === '维护者确认 issue'));
     if (!locateOnly && !unreadable && !material.gaps.length && autoIssueMode === 'off') {
-      const prScope = parsePrBodyScope(prBody);
+      const prScope = parsePrBodyScope(prBody, { files });
       if (prScope.hasScope) {
         const prSections = toPrHeadingSections(prBody);
         const summary = prSections.find((s) => s.title.replace(/[*_`]/g, '').trim().startsWith('摘要'))?.text ?? '';
@@ -1311,8 +1347,8 @@ export function toTaskBoundary(material) {
     planText: toTaskIssuePlanText(material),
     ...(fromPrBody ? {
       via: 'pr-body',
-      scopePatterns: (material.derived?.scopePatterns ?? material.issue?.scopePatterns ?? []).filter(isPrScopePath),
-      notDoPatterns: (material.issue?.notDoPatterns ?? (material.issue?.sections?.不做 ? toScopePatterns(material.issue.sections.不做, { ignoreNegation: true, pathOnly: true, expandTestHelpers: false }) : [])).filter(isPrScopePath),
+      scopePatterns: (material.derived?.scopePatterns ?? material.issue?.scopePatterns ?? []).filter((p) => isPrScopePattern(p)),
+      notDoPatterns: (material.issue?.notDoPatterns ?? (material.issue?.sections?.不做 ? toScopePatterns(material.issue.sections.不做, { ignoreNegation: true, pathOnly: true, expandTestHelpers: false }) : [])).filter((p) => isPrScopePattern(p)),
       alwaysInScope: Array.isArray(material.issue?.alwaysInScope) ? material.issue.alwaysInScope : [],
       stagePr: material.issue?.stagePr === true || (material.derived?.scopeOutside === null && /阶段合并 PR/.test(material.derived?.scopeNote ?? '')),
     } : {}),

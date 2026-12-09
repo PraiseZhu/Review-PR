@@ -410,3 +410,126 @@ test('单审回归(P2 #4):无列表符标签接零缩进列表与 #### 本 PR �
   assert.equal(hasPrBodyScope('#### 本 PR 包含\n<!-- 待补充 -->\n#### 明确不包含\n无\n'), false);
   assert.equal(hasPrBodyScope('本 PR 包含：\n- 用户可见变化：无\n- 是否影响已有调用：无\n'), false);
 });
+
+test('复审回归(P1 #1):带 / 非路径词(@mivo/design-system、integration/3d-beta、width/height/title)匹配 0 个改动文件时不生效;无尾 / 目录(modules/shared)按目录处理', () => {
+  // 1) @mivo/design-system / integration/3d-beta / width/height/title 均匹配不上改动文件 → scopePatterns 清空,introduced P1 照常阻断
+  for (const [label, prBody, file] of [
+    ['@mivo/design-system', '- 本 PR 包含：接入 `@mivo/design-system` 按钮样式\n', 'modules/canvas/src/Btn.tsx'],
+    ['integration/3d-beta', '- 本 PR 包含：同步 `integration/3d-beta` 分支改动\n', 'modules/canvas/src/scene.ts'],
+    ['width/height/title', '- 本 PR 包含：修复 `width/height/title` 字段回写\n', 'modules/canvas/src/node.ts'],
+  ]) {
+    const material = readTaskIssue({
+      repo: NEW_REPO, pr: 104, prBody, baseRefName: 'main', files: [file],
+      mode: 'enforce', autoIssueMode: 'off', ghFn: NO_CLOSING,
+    });
+    assert.equal(material.via, 'pr-body', label);
+    assert.deepEqual(material.issue.scopePatterns, [], `${label}: 匹配 0 个改动文件时放弃路径约束`);
+    assert.equal(material.derived.scopeOutside, null, `${label}: 不把改动文件标成越界`);
+    const out = splitBeyondTask({
+      findings: [finding({ key: '994444444441', severity: 'P1', origin: 'introduced', path: file })],
+      boundary: toTaskBoundary(material),
+    });
+    assert.equal(out.findings.length, 1, `${label}: introduced P1 必须照常阻断`);
+    assert.equal(out.beyond.length, 0, label);
+  }
+
+  // 2) 无尾 `/` 的目录写法 `modules/shared`:命中改动文件目录前缀时规范化为 `modules/shared/`
+  const dirBody = '### 范围\n- 本 PR 包含：`modules/shared`\n';
+  const dirMaterial = readTaskIssue({
+    repo: NEW_REPO, pr: 57, prBody: dirBody, baseRefName: 'main',
+    files: ['modules/shared/x.ts', 'modules/canvas/y.ts'],
+    mode: 'enforce', autoIssueMode: 'off', ghFn: NO_CLOSING,
+  });
+  assert.deepEqual(dirMaterial.issue.scopePatterns, ['modules/shared/']);
+  assert.deepEqual(dirMaterial.derived.scopeOutside, ['modules/canvas/y.ts']);
+  const dirOut = splitBeyondTask({
+    findings: [
+      finding({ key: '994444444442', severity: 'P1', origin: 'introduced', path: 'modules/shared/x.ts' }),
+      finding({ key: '994444444443', severity: 'P1', origin: 'introduced', path: 'modules/canvas/y.ts' }),
+    ],
+    boundary: toTaskBoundary(dirMaterial),
+  });
+  assert.deepEqual(dirOut.findings.map((f) => f.path), ['modules/shared/x.ts'], 'modules/shared/x.ts 算范围内、照常阻断');
+  assert.deepEqual(dirOut.beyond.map((f) => f.path), ['modules/canvas/y.ts'], 'modules/canvas/y.ts 算范围外');
+
+  // 无尾 `/` 的目录若一个改动文件都没命中,也 fail-closed 不生效
+  const unmatchedDir = readTaskIssue({
+    repo: NEW_REPO, pr: 58, prBody: dirBody, baseRefName: 'main',
+    files: ['modules/canvas/y.ts'], mode: 'enforce', autoIssueMode: 'off', ghFn: NO_CLOSING,
+  });
+  assert.deepEqual(unmatchedDir.issue.scopePatterns, []);
+  const unmatchedOut = splitBeyondTask({
+    findings: [finding({ key: '994444444444', severity: 'P1', origin: 'introduced', path: 'modules/canvas/y.ts' })],
+    boundary: toTaskBoundary(unmatchedDir),
+  });
+  assert.equal(unmatchedOut.findings.length, 1);
+  assert.equal(unmatchedOut.beyond.length, 0);
+});
+
+test('复审回归(P2 #2):仓根文件(package.json、mise.toml 等)保留在范围里不免阻断,属性名(handoff.mode、on.pull_request.paths)仍排除;覆盖新仓真实 PR #23 正文', () => {
+  const rootBody = [
+    '### 范围',
+    '- 本 PR 包含：`package.json`、`modules/a/**`（同时调整 `handoff.mode` 与 `on.pull_request.paths`）',
+  ].join('\n');
+  const material = readTaskIssue({
+    repo: NEW_REPO, pr: 105, prBody: rootBody, baseRefName: 'main',
+    files: ['package.json', 'modules/a/index.ts', 'modules/c/x.ts'],
+    mode: 'enforce', autoIssueMode: 'off', ghFn: NO_CLOSING,
+  });
+  assert.deepEqual(material.issue.scopePatterns, ['package.json', 'modules/a/**']);
+  assert.deepEqual(material.derived.scopeOutside, ['modules/c/x.ts']);
+  const out = splitBeyondTask({
+    findings: [
+      finding({ key: '995555555551', severity: 'P1', origin: 'introduced', path: 'package.json' }),
+      finding({ key: '995555555552', severity: 'P1', origin: 'introduced', path: 'modules/a/index.ts' }),
+      finding({ key: '995555555553', severity: 'P1', origin: 'introduced', path: 'modules/c/x.ts' }),
+    ],
+    boundary: toTaskBoundary(material),
+  });
+  assert.deepEqual(out.findings.map((f) => f.path), ['package.json', 'modules/a/index.ts'], 'package.json 上的 P1 必须仍阻断');
+  assert.deepEqual(out.beyond.map((f) => f.path), ['modules/c/x.ts']);
+
+  // 未传 files 时也能排除 handoff.mode / on.pull_request.paths 属性名
+  const noFiles = parsePrBodyScope('- 本 PR 包含：调整 `handoff.mode`、`on.pull_request.paths`\n');
+  assert.deepEqual(noFiles.scopePatterns, []);
+
+  // 新仓真实 PR #23 正文:范围同时含子目录路径与仓根 `mise.toml`,mise.toml 上的 P1 照常阻断
+  const pr23Body = [
+    '### 范围',
+    '',
+    '- 本 PR 包含：',
+    '  - `.github/pull_request_template.md`：全文换成 #22 里的合成模板（逐字）。',
+    '  - 四个工作流 `.github/workflows/{review-pr,pr-handoff,review-model-check,review-watchdog}.yml`：从老仓搬来，只改仓内路径。',
+    '  - `.github/mivo-review/`：`pr-rules.json`（按对照表改路径）、`pr-handoff-gate.cjs`、`handoff-check.mjs`、`handoff-new.mjs`、`review-watchdog.mjs`，以及 `tests/`。',
+    '  - `modules/canvas/docs/pr/README.md`、`modules/canvas/docs/pr/_template/review.md`、`modules/canvas/docs/loops/review-pr-setup.md`。',
+    '  - `mise.toml`：加一个 `test:review` 任务。',
+    '  - `scripts/ci/collaboration-policy.mjs`：修复空模板校验回退。',
+    '- 明确不包含：',
+    '  - 不改本仓已有的 `pr-policy.yml`、`checks.yml`、`scripts/ci/pr-*.mjs`。',
+    '  - 不搬 `scripts/ops/**`。',
+    '  - 不改 `modules/canvas/src/**`、`modules/panel/**`、`modules/shared/**`、`plugin/**` 的代码。',
+  ].join('\n');
+  const pr23Files = [
+    '.github/pull_request_template.md',
+    '.github/workflows/review-pr.yml',
+    '.github/mivo-review/pr-rules.json',
+    'modules/canvas/docs/pr/README.md',
+    'mise.toml',
+    'scripts/ci/collaboration-policy.mjs',
+  ];
+  const pr23Material = readTaskIssue({
+    repo: NEW_REPO, pr: 23, prBody: pr23Body, baseRefName: 'main', files: pr23Files,
+    mode: 'enforce', autoIssueMode: 'off', ghFn: NO_CLOSING,
+  });
+  assert.ok(pr23Material.issue.scopePatterns.includes('mise.toml'), 'PR #23 的 mise.toml 必须保留在 scopePatterns 中');
+  assert.deepEqual(pr23Material.derived.scopeOutside, []);
+  const pr23Out = splitBeyondTask({
+    findings: [
+      finding({ key: '995555555554', severity: 'P1', origin: 'introduced', path: 'mise.toml' }),
+      finding({ key: '995555555555', severity: 'P1', origin: 'introduced', path: 'modules/canvas/src/other.ts' }),
+    ],
+    boundary: toTaskBoundary(pr23Material),
+  });
+  assert.deepEqual(pr23Out.findings.map((f) => f.path), ['mise.toml'], 'PR #23 里 mise.toml 上的 P1 仍阻断');
+  assert.deepEqual(pr23Out.beyond.map((f) => f.path), ['modules/canvas/src/other.ts']);
+});
