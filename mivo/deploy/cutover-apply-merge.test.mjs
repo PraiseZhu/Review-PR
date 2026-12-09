@@ -132,8 +132,14 @@ test('SC3: repeated GitHub stage preserves live mode and produces no writes', ()
 
 test('看门狗 issue：换仓脚本建出的 issue 看门狗认得；看门狗重写正文后重跑仍按变量或标题认出，不重建', () => {
   const prs = { skillSha, reviewPr: { head }, slackPr: { head } };
-  const watchdogOps = (state) => toMergeGitHubPlan(manifest, state, prs).filter(({ skip, operation }) => !skip &&
-    (operation?.endpoint?.endsWith('/issues') || operation?.body?.name === 'MIVO_REVIEW_WATCHDOG_ISSUE')).map(({ operation }) => operation);
+  // 按步骤认：建或改看门狗 issue、建或改 MIVO_REVIEW_WATCHDOG_ISSUE 都要算进来（改已有变量的 PATCH 正文里没有 name）。
+  const touchesWatchdog = ({ skip, action, target, operation }) => !skip && (action === '看门狗 issue' ||
+    target.endsWith('/MIVO_REVIEW_WATCHDOG_ISSUE') || /\/issues(\/\d+)?$/.test(operation?.endpoint ?? ''));
+  for (const [target, endpoint] of [['repos/' + newRepo + '/MIVO_REVIEW_WATCHDOG_ISSUE', 'repos/' + newRepo + '/actions/variables/MIVO_REVIEW_WATCHDOG_ISSUE'],
+    ['repos/' + newRepo + '/issues/79', 'repos/' + newRepo + '/issues/79']]) {
+    assert.ok(touchesWatchdog({ skip: false, action: '变量', target, operation: { method: 'PATCH', endpoint, body: { value: '80' } } }), endpoint);
+  }
+  const watchdogOps = (state) => toMergeGitHubPlan(manifest, state, prs).filter(touchesWatchdog).map(({ operation }) => operation);
   const [create, assign, ...rest] = watchdogOps(fixture());
   assert.deepEqual([create.method, assign.body.value, rest], ['POST', '<本次新建 issue>', []]);
   assert.equal(checkStatusIssue({ number: 83, state: 'open', ...create.body }), null, '首跑建出的 issue 要过看门狗的校验');
