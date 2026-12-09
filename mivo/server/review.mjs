@@ -229,7 +229,7 @@ async function prepare() {
     if (taskIssueMode.mode !== 'off') {
       const { material, summary } = collectTaskIssue({ repo: input.targetRepo, pr: input.pr, prBody: ctx.meta?.body, prTitle: ctx.meta?.title ?? '', prComments: ctx.history?.comments ?? [], prCreatedAt: ctx.meta?.createdAt,
         baseRefName: ctx.meta?.baseRefName, headRefName: ctx.meta?.headRefName, files: Object.keys(diffFiles), maintainers: ctx.signoff?.maintainers ?? [],
-        automation: taskIssueMode.automation, alwaysInScope: taskIssueMode.alwaysInScope, stageHeadPrefixes: taskIssueMode.stageHeadPrefixes, autoAuthor: taskIssueMode.autoIssue.author, mode: taskIssueMode.mode, ghFn: gh });
+        automation: taskIssueMode.automation, alwaysInScope: taskIssueMode.alwaysInScope, stageHeadPrefixes: taskIssueMode.stageHeadPrefixes, autoAuthor: taskIssueMode.autoIssue.author, autoIssueMode: taskIssueMode.autoIssue.mode, mode: taskIssueMode.mode, ghFn: gh });
       for (const w of [...material.warnings, ...material.gaps].slice(0, 10)) state.warnings.push(`任务 issue:${w}`);
       const file = join(INPUT_DIR, TASK_ISSUE_FILE);
       writeJson(file, material);

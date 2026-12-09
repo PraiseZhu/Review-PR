@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import { toDeferredSummary } from './deferrals.mjs';
 import { normalizeHandoffCoverage } from './handoff.mjs';
 import { FINDING_ITEM_SCHEMA, SEVERITIES, normalizeFinding, readHandoffRiskIds, escapeModelText, classifyOrigin, classifyBeyondTask, checkEvidence, renderFindingBody, titleOfBody, toPathKey } from './finding.mjs';
-import { matchesScope } from './task-issue.mjs';
+import { matchesScope, isPrScopePath } from './task-issue.mjs';
 
 export const REPORT_SECTIONS = ['## Findings', '## Rule coverage', '## Verification', '## Overall'];
 export const REPORT_HEADER = 'Mivo 自动审查';
@@ -316,8 +316,8 @@ function isOutsidePrBodyScope(finding, boundary) {
   if (boundary?.via !== 'pr-body' || boundary.stagePr === true) return false;
   const paths = [finding?.path, ...(finding?.instances ?? []).map((i) => i?.path)].filter(Boolean);
   if (!paths.length) return false;
-  const notDoPatterns = Array.isArray(boundary.notDoPatterns) ? boundary.notDoPatterns : [];
-  const scopePatterns = Array.isArray(boundary.scopePatterns) ? boundary.scopePatterns : [];
+  const notDoPatterns = (Array.isArray(boundary.notDoPatterns) ? boundary.notDoPatterns : []).filter(isPrScopePath);
+  const scopePatterns = (Array.isArray(boundary.scopePatterns) ? boundary.scopePatterns : []).filter(isPrScopePath);
   if (!notDoPatterns.length && !scopePatterns.length) return false;
   const allowed = [...scopePatterns, ...(Array.isArray(boundary.alwaysInScope) ? boundary.alwaysInScope : [])];
   const inScope = (p) => {

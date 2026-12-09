@@ -271,3 +271,142 @@ test('预审回归:明确不包含/不做以否定词开头、+ 列表项、加�
   assert.deepEqual(out.beyond.map((f) => f.key), ['777777777777'], '全部位置均在范围外或明确不包含内时移出阻断');
   assert.deepEqual(out.findings.map((f) => f.key), ['888888888888'], '只要有一个实例落在本 PR 范围内就保留阻断');
 });
+
+test('单审回归(P1 #1):PR 正文只有反引号符号名或裸 */** 时不生成路径约束,改动文件上的 introduced P1 仍阻断', () => {
+  const symbolOnlyBody = [
+    '### 范围',
+    '- 本 PR 包含：修复 `framesForceAdaptive` 未锁定 `adaptive`（`handoff.mode` 改为 `observe`）',
+    '- 明确不包含：`*`、`**`、`**/*`、`./**`、`xindong/cindy-mivo-plugin#92`、`https://github.com/a/b`',
+  ].join('\n');
+  const parsed = parsePrBodyScope(symbolOnlyBody);
+  assert.equal(parsed.hasScope, true, '自然语言范围仍算已填,不被缺范围提问误拦');
+  assert.deepEqual(parsed.scopePatterns, [], '纯符号名/配置名不得生成 scopePatterns');
+  assert.deepEqual(parsed.notDoPatterns, [], '裸 */**/链接/issue 引用不得生成 notDoPatterns');
+
+  const material = readTaskIssue({
+    repo: NEW_REPO, pr: 97, prBody: symbolOnlyBody, baseRefName: 'main',
+    files: ['modules/canvas/src/layout.ts'], mode: 'enforce', autoIssueMode: 'off', ghFn: NO_CLOSING,
+  });
+  assert.equal(material.via, 'pr-body');
+  assert.deepEqual(material.issue.scopePatterns, []);
+  assert.deepEqual(material.issue.notDoPatterns, []);
+  const out = splitBeyondTask({
+    findings: [finding({ key: '991111111111', severity: 'P1', origin: 'introduced', path: 'modules/canvas/src/layout.ts' })],
+    boundary: toTaskBoundary(material),
+  });
+  assert.equal(out.findings.length, 1, '无路径约束时本 PR 改动文件上的 introduced P1 必须照常阻断');
+  assert.equal(out.beyond.length, 0);
+
+  // 纵深防御:即使直接传入带非路径符号或裸通配的 boundary,report 侧也过滤不放行
+  const rawOut = splitBeyondTask({
+    findings: [finding({ key: '991111111112', severity: 'P1', path: 'modules/canvas/src/layout.ts' })],
+    boundary: {
+      active: true, via: 'pr-body', planText: { notDo: [], otherWork: [], accepted: [] },
+      scopePatterns: ['framesForceAdaptive', 'adaptive'], notDoPatterns: ['*', '**'], alwaysInScope: [], stagePr: false,
+    },
+  });
+  assert.equal(rawOut.findings.length, 1);
+  assert.equal(rawOut.beyond.length, 0);
+
+  // 混合写法:保留路径/glob,忽略同行里的纯符号名
+  const mixed = parsePrBodyScope('- 本 PR 包含：修复 `framesForceAdaptive`（改动 `modules/a/**`）\n');
+  assert.deepEqual(mixed.scopePatterns, ['modules/a/**']);
+});
+
+test('单审回归(P2 #2):明确不包含写测试 glob 不触发 __tests__ 辅助放宽,范围内 __tests__/helper.ts 的 P1 仍阻断', () => {
+  const prBody = [
+    '### 范围',
+    '- 本 PR 包含：`modules/a/**`',
+    '- 明确不包含：`persistProvisionalRestore*.test.ts`',
+  ].join('\n');
+  const parsed = parsePrBodyScope(prBody);
+  assert.deepEqual(parsed.scopePatterns, ['modules/a/**']);
+  assert.deepEqual(parsed.notDoPatterns, ['persistProvisionalRestore*.test.ts']);
+  assert.ok(!parsed.notDoPatterns.some((p) => p.includes('__tests__')), 'notDo 不得放大出 **/__tests__/**/*');
+
+  const material = readTaskIssue({
+    repo: NEW_REPO, pr: 98, prBody, baseRefName: 'main',
+    files: ['modules/a/__tests__/helper.ts'], mode: 'enforce', autoIssueMode: 'off', ghFn: NO_CLOSING,
+  });
+  const out = splitBeyondTask({
+    findings: [finding({ key: '992222222222', severity: 'P1', path: 'modules/a/__tests__/helper.ts' })],
+    boundary: toTaskBoundary(material),
+  });
+  assert.equal(out.findings.length, 1, '范围内 modules/a/__tests__/helper.ts 上的 P1 必须仍阻断');
+  assert.equal(out.beyond.length, 0);
+
+  // 正向「包含」里的测试 glob 仍保留测试辅助放宽
+  const incTest = parsePrBodyScope('- 本 PR 包含：`modules/a/**/*.test.ts`\n');
+  assert.ok(incTest.scopePatterns.includes('modules/a/**/__tests__/**/*'));
+});
+
+test('单审回归(P2 #3):老仓真实配置(autoIssue.mode=enforce)未链 issue 时不走 PR 正文兜底,保持 unlinked 且照常阻断', () => {
+  const oldProfile = loadRepoProfile('xindong/mivo-canvas-plugin');
+  const oldFeatures = loadTaskIssueMode(oldProfile.featuresFile);
+  assert.equal(oldFeatures.mode, 'enforce');
+  assert.equal(oldFeatures.autoIssue.mode, 'enforce');
+
+  const prBody = '### 范围\n- 本 PR 包含：`modules/a/**`\n- 明确不包含：`modules/b/**`\n';
+  const material = readTaskIssue({
+    repo: 'xindong/mivo-canvas-plugin', pr: 42, prBody, baseRefName: 'main', headRefName: 'chore/changelog-2026-12-09',
+    files: ['modules/c/x.ts'], mode: oldFeatures.mode, autoIssueMode: oldFeatures.autoIssue.mode, ghFn: NO_CLOSING,
+  });
+  assert.equal(material.status, 'unlinked');
+  assert.equal(material.via, null);
+  assert.equal(material.issue, null);
+  assert.equal(isTaskBoundaryActive(material), false);
+  const out = splitBeyondTask({
+    findings: [finding({ key: '993333333333', severity: 'P1', path: 'modules/c/x.ts' })],
+    boundary: toTaskBoundary(material),
+  });
+  assert.equal(out.findings.length, 1, '老仓未链 issue 时保持与 main 一致,照常阻断');
+  assert.equal(out.beyond.length, 0);
+
+  // 确认 server/review.mjs 把 autoIssueMode 透传给 collectTaskIssue
+  const reviewSrc = readFileSync(new URL('../server/review.mjs', import.meta.url), 'utf8');
+  assert.match(reviewSrc, /collectTaskIssue\([\s\S]*autoIssueMode:\s*taskIssueMode\.autoIssue\.mode/);
+});
+
+test('单审回归(P2 #4):无列表符标签接零缩进列表与 #### 本 PR 包含小节均可识别(hasScope=true)', () => {
+  // 写法 ①: 无列表符标签接零缩进列表(裸标签 & 加粗标签)
+  const bareLabel = parsePrBodyScope([
+    '本 PR 包含：',
+    '- `modules/a/**`',
+    '明确不包含：',
+    '- `modules/b/**`',
+  ].join('\n'));
+  assert.equal(bareLabel.hasScope, true);
+  assert.deepEqual(bareLabel.scopePatterns, ['modules/a/**']);
+  assert.deepEqual(bareLabel.notDoPatterns, ['modules/b/**']);
+
+  const boldLabel = parsePrBodyScope([
+    '**本 PR 包含**：',
+    '- `modules/a/**`',
+    '',
+    '**明确不包含：**',
+    '- `modules/b/**`',
+  ].join('\n'));
+  assert.equal(boldLabel.hasScope, true);
+  assert.deepEqual(boldLabel.scopePatterns, ['modules/a/**']);
+  assert.deepEqual(boldLabel.notDoPatterns, ['modules/b/**']);
+
+  // 写法 ②: #### 本 PR 包含小节(独立小节 & 范围下的 #### 包含)
+  const headingInclude = parsePrBodyScope([
+    '### 范围',
+    '#### 本 PR 包含',
+    '- `modules/a/**`',
+    '#### 明确不包含',
+    '- `modules/b/**`',
+  ].join('\n'));
+  assert.equal(headingInclude.hasScope, true);
+  assert.deepEqual(headingInclude.scopePatterns, ['modules/a/**']);
+  assert.deepEqual(headingInclude.notDoPatterns, ['modules/b/**']);
+
+  const standaloneHeading = parsePrBodyScope('## 改动说明\n\n#### 本 PR 包含\n- 修复渲染闪烁\n');
+  assert.equal(standaloneHeading.hasScope, true);
+  assert.deepEqual(standaloneHeading.scopePatterns, []);
+
+  // 负例:空小节与无列表符空标签接模板元数据项仍判 hasScope=false
+  assert.equal(hasPrBodyScope('#### 本 PR 包含\n<!-- 待补充 -->\n#### 明确不包含\n无\n'), false);
+  assert.equal(hasPrBodyScope('本 PR 包含：\n- 用户可见变化：无\n- 是否影响已有调用：无\n'), false);
+});

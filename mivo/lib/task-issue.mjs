@@ -222,11 +222,14 @@ function toPrHeadingSections(body) {
   });
 }
 const NOT_DO_TITLE_RE = /不做|不包含|范围外/;
+const INCLUDE_TITLE_RE = /^本\s*PR\s*包含(?:[：:(（\s].*)?$/i;
+const INCLUDE_IN_SCOPE_TITLE_RE = /^包含(?:[：:(（\s].*)?$/;
 const FENCE_LINE_RE = /^[\s>]*(`{3,}|~{3,})/;
-const PR_INCLUDE_ANY_RE = /^(\s*)(?:[-*+]\s+)?(?:\*\*)?本\s*PR\s*包含(?:\*\*)?\s*[：:]\s*(?:\*\*)?\s*(.*)$/i;
-const PR_INCLUDE_IN_SCOPE_RE = /^(\s*)[-*+]\s+(?:\*\*)?包含(?:\*\*)?\s*[：:]\s*(?:\*\*)?\s*(.*)$/i;
-const PR_NOT_DO_ANY_RE = /^(\s*)(?:[-*+]\s+)?(?:\*\*)?明确不包含(?:\*\*)?\s*[：:]\s*(?:\*\*)?\s*(.*)$/i;
-const PR_NOT_DO_IN_SCOPE_RE = /^(\s*)[-*+]\s+(?:\*\*)?(?:不包含|不做|不改)(?:\*\*)?\s*[：:]\s*(?:\*\*)?\s*(.*)$/i;
+const PR_INCLUDE_ANY_RE = /^(\s*)([-*+]\s+)?(?:\*\*)?本\s*PR\s*包含(?:\*\*)?\s*[：:]\s*(?:\*\*)?\s*(.*)$/i;
+const PR_INCLUDE_IN_SCOPE_RE = /^(\s*)([-*+]\s+)?(?:\*\*)?包含(?:\*\*)?\s*[：:]\s*(?:\*\*)?\s*(.*)$/i;
+const PR_NOT_DO_ANY_RE = /^(\s*)([-*+]\s+)?(?:\*\*)?明确不包含(?:\*\*)?\s*[：:]\s*(?:\*\*)?\s*(.*)$/i;
+const PR_NOT_DO_IN_SCOPE_RE = /^(\s*)([-*+]\s+)?(?:\*\*)?(?:不包含|不做|不改)(?:\*\*)?\s*[：:]\s*(?:\*\*)?\s*(.*)$/i;
+const PR_META_BULLET_RE = /^[-*+]\s+(?:\*\*)?(?:用户可见变化|是否影响已有调用)(?:\*\*)?\s*[：:]/;
 
 function isEmptyScopeValue(text) {
   const cleaned = String(text ?? '')
@@ -240,7 +243,8 @@ function isEmptyScopeValue(text) {
 
 /**
  * 从 PR 正文提取「本 PR 包含 / 明确不包含」任务范围(#275)。纯函数;HTML 注释和代码块里的不算。
- * 支持模板列表写法(`- 本 PR 包含：...` / `- 明确不包含：...`)、独立行、多行子列表,以及标题含「不做 / 不包含 / 范围外」的小节。
+ * 支持模板列表写法(`- 本 PR 包含：...` / `- 明确不包含：...`)、无列表符标签接零缩进列表、多行子列表,
+ * 以及「本 PR 包含」「不做 / 不包含 / 范围外」小节。
  * 忽略模板里的其它字段(如「用户可见变化」「是否影响已有调用」)和占位词(`无`、`暂无`、`—` 等)。
  */
 export function parsePrBodyScope(body) {
@@ -277,38 +281,66 @@ export function parsePrBodyScope(body) {
     const target = inc ? includeLines : notDoLines;
     const prefix = inc ? '本 PR 包含' : '明确不包含';
     const baseIndent = matched[1].length;
-    const inlineVal = matched[2].trim();
+    const hasBullet = Boolean(matched[2]);
+    const inlineVal = matched[3].trim();
     if (!isEmptyScopeValue(inlineVal)) pushUnique(target, `- ${prefix}：${inlineVal}`);
-    // 收集紧跟在后面的更深缩进子列表项
+    // 带列表符的标签只收更深缩进子项;无列表符标签(如「本 PR 包含：\n- ...」)还收同级零缩进列表项
     for (let j = i + 1; j < all.length; j += 1) {
       if (code[j]) continue;
       const next = all[j];
       if (!next.trim()) continue;
       if (/^#{1,6}\s+/.test(next)) break;
       const nextIndent = /^\s*/.exec(next)[0].length;
-      if (nextIndent <= baseIndent) break;
+      if (hasBullet) {
+        if (nextIndent <= baseIndent) break;
+      } else {
+        if (nextIndent < baseIndent) break;
+        const nextIsScopeLabel = PR_INCLUDE_ANY_RE.test(next) || PR_NOT_DO_ANY_RE.test(next)
+          || (inScopeSection && (PR_INCLUDE_IN_SCOPE_RE.test(next) || PR_NOT_DO_IN_SCOPE_RE.test(next)));
+        if (nextIsScopeLabel) break;
+        if (nextIndent === baseIndent && (!/^\s*[-*+]\s+/.test(next) || PR_META_BULLET_RE.test(next.trim()))) break;
+      }
       const trimmed = next.trim();
       if (!isEmptyScopeValue(trimmed)) pushUnique(target, `- ${trimmed.replace(/^[-*+]\s+/, '')}`);
       i = j;
     }
   }
 
+  let secInScope = false;
+  let secScopeLevel = 0;
   for (const sec of toPrHeadingSections(body)) {
-    if (!NOT_DO_TITLE_RE.test(sec.title)) continue;
+    const cleanTitle = sec.title.replace(/[*_`]/g, '').trim();
+    const isNotDoTitle = NOT_DO_TITLE_RE.test(cleanTitle);
+    if (cleanTitle.startsWith('范围') && !isNotDoTitle) {
+      secInScope = true;
+      secScopeLevel = sec.level;
+    } else if (secInScope && sec.level <= secScopeLevel) {
+      secInScope = false;
+    }
+    const isIncludeTitle = !isNotDoTitle && (INCLUDE_TITLE_RE.test(cleanTitle) || (secInScope && INCLUDE_IN_SCOPE_TITLE_RE.test(cleanTitle)));
+    if (!isNotDoTitle && !isIncludeTitle) continue;
+    const target = isNotDoTitle ? notDoLines : includeLines;
     const secLines = lines(sec.text);
     const secCode = toCodeMask(secLines);
     for (let i = 0; i < secLines.length; i += 1) {
       if (secCode[i]) continue;
-      const trimmed = secLines[i].trim();
+      const rawLine = secLines[i];
+      const trimmed = rawLine.trim();
       if (!trimmed || isEmptyScopeValue(trimmed)) continue;
-      pushUnique(notDoLines, `- ${trimmed.replace(/^[-*+]\s+/, '')}`);
+      if (isNotDoTitle ? PR_INCLUDE_ANY_RE.test(rawLine) : PR_NOT_DO_ANY_RE.test(rawLine)) continue;
+      const sameLabel = isNotDoTitle ? PR_NOT_DO_ANY_RE.exec(rawLine) : PR_INCLUDE_ANY_RE.exec(rawLine);
+      if (sameLabel) {
+        if (!isEmptyScopeValue(sameLabel[3])) pushUnique(target, `- ${isNotDoTitle ? '明确不包含' : '本 PR 包含'}：${sameLabel[3].trim()}`);
+        continue;
+      }
+      pushUnique(target, `- ${trimmed.replace(/^[-*+]\s+/, '')}`);
     }
   }
 
   const scope = includeLines.length ? includeLines.join('\n') : null;
   const notDo = notDoLines.length ? notDoLines.join('\n') : null;
-  const scopePatterns = scope ? toScopePatterns(scope) : [];
-  const notDoPatterns = notDo ? toScopePatterns(notDo, { ignoreNegation: true }) : [];
+  const scopePatterns = scope ? toScopePatterns(scope, { pathOnly: true }) : [];
+  const notDoPatterns = notDo ? toScopePatterns(notDo, { ignoreNegation: true, pathOnly: true, expandTestHelpers: false }) : [];
   return { scope, notDo, scopePatterns, notDoPatterns, hasScope: Boolean(scope || notDo) };
 }
 
@@ -754,6 +786,14 @@ export function toParentSections(body, child, parentRepo) {
 const NEGATION_RE = /不(?:改|碰|动|修改|含|包括)|除了/;
 const beforeNegation = (s) => { const m = NEGATION_RE.exec(s); return m ? s.slice(0, m.index) : s; };
 const isPathLike = (t) => !/\s/.test(t) && (t.includes('/') || t.includes('*'));
+const PR_SCOPE_FORBIDDEN_RE = /[\s#=()<>'";|:]|^\//;
+// PR 正文范围里的有效路径/glob:不含空白或代码/链接符号,带 `/` 或 `*`,且不是匹配全仓的裸 `*` / `**` / `**/*`。
+export const isPrScopePath = (t) => {
+  const p = String(t ?? '').trim().replace(/^\.\//, '');
+  if (!p || PR_SCOPE_FORBIDDEN_RE.test(p) || p.split('/').includes('..')) return false;
+  if (!p.includes('/') && !p.includes('*')) return false;
+  return p.replace(/[*/.]/g, '') !== '';
+};
 const backticked = (s) => [...s.matchAll(/`([^`]+)`/g)].map((m) => m[1].trim());
 const onlyTicks = (s) => s.replace(/`[^`]+`/g, '').replace(/[\s、,，（）()新改删]/g, '') === '';
 
@@ -792,25 +832,30 @@ export function toTestHelperGlob(glob) {
  * 「范围」段 → 路径与 glob。每个列表项取「文件格」:冒号前有反引号时,冒号前的全收、冒号后的说明只收带 `/` 或 `*` 的词;
  * 冒号前没有反引号时收冒号后的;没有冒号时,整行只列了文件就全收,否则只收带 `/` 或 `*` 的词。「不改 / 除了」等否定语境之后的不收。
  */
-export function toScopePatterns(scopeText, { ignoreNegation = false } = {}) {
+export function toScopePatterns(scopeText, { ignoreNegation = false, pathOnly = false, expandTestHelpers = true } = {}) {
   const scope = [];
   const stripNeg = (s) => (ignoreNegation ? s : beforeNegation(s));
+  const pick = (s) => backticked(s).filter(pathOnly ? isPrScopePath : Boolean);
+  const pickPath = (s) => backticked(s).filter(pathOnly ? isPrScopePath : isPathLike);
   for (const line of String(scopeText ?? '').split('\n')) {
     if (!/^\s*[-*]\s+/.test(line)) continue;
     const body = line.replace(/^\s*[-*]\s+/, '');
     const [head, rest] = splitHead(body);
     let tokens;
-    if (head !== null && backticked(head).some(Boolean)) tokens = [...backticked(head).filter(Boolean), ...backticked(stripNeg(rest)).filter(isPathLike)];
-    else if (head !== null) tokens = backticked(stripNeg(rest)).filter(Boolean);
-    else if (onlyTicks(body)) tokens = backticked(body).filter(Boolean);
-    else tokens = backticked(stripNeg(body)).filter(isPathLike);
+    if (head !== null && backticked(head).some(Boolean)) tokens = [...pick(head), ...pickPath(stripNeg(rest))];
+    else if (head !== null) tokens = pick(stripNeg(rest));
+    else if (onlyTicks(body)) tokens = pick(body);
+    else tokens = pickPath(stripNeg(body));
     for (const t of tokens.flatMap(expandBraces)) {
       const p = t.replace(/^\.\//, '');
       if (p.startsWith('/') || p.split('/').includes('..')) continue;
+      if (pathOnly && !isPrScopePath(p)) continue;
       if (!scope.includes(p)) scope.push(p);
     }
   }
-  for (const helper of scope.map(toTestHelperGlob)) if (helper && !scope.includes(helper)) scope.push(helper);
+  if (expandTestHelpers) {
+    for (const helper of scope.map(toTestHelperGlob)) if (helper && !scope.includes(helper)) scope.push(helper);
+  }
   return scope;
 }
 
@@ -883,7 +928,7 @@ export function toRestResult(out) {
  * locateOnly:找到任务 issue 为止,不读依赖和总 issue(前置审查判断要不要补开任务 issue 用);读取顺序和请求留量与审查机完全相同,两边对同一 PR 的结论一致。
  */
 export function readTaskIssue({ repo, pr, prBody, prTitle = '', prComments = [], prCreatedAt, baseRefName, headRefName = null, files = [], maintainers = [], automation = DEFAULT_AUTOMATION,
-  alwaysInScope = DEFAULT_ALWAYS_IN_SCOPE, stageHeadPrefixes = DEFAULT_STAGE_HEAD_PREFIXES, autoAuthor = DEFAULT_AUTO_ISSUE.author, mode = 'observe', ghFn, now = Date.now, budget = BUDGET, locateOnly = false }) {
+  alwaysInScope = DEFAULT_ALWAYS_IN_SCOPE, stageHeadPrefixes = DEFAULT_STAGE_HEAD_PREFIXES, autoAuthor = DEFAULT_AUTO_ISSUE.author, autoIssueMode = DEFAULT_AUTO_ISSUE.mode, mode = 'observe', ghFn, now = Date.now, budget = BUDGET, locateOnly = false }) {
   const started = now();
   const material = { version: 1, mode, status: 'read', ref: null, via: null, note: null, warnings: [], gaps: [], excluded: [], requests: 0, elapsedMs: 0,
     baseRef: baseRefName ?? null, baseNote: BASE_NOTE, issue: null, shared: null, deps: null, parent: null, derived: null, truncated: [] };
@@ -1001,7 +1046,7 @@ export function readTaskIssue({ repo, pr, prBody, prTitle = '', prComments = [],
   if (!node) {
     const tried = picked.candidates.length > 0;
     const unreadable = readFailed || (tried && material.requests && !material.excluded.some((e) => e.reason === '维护者确认 issue'));
-    if (!locateOnly && !unreadable && !material.gaps.length) {
+    if (!locateOnly && !unreadable && !material.gaps.length && autoIssueMode === 'off') {
       const prScope = parsePrBodyScope(prBody);
       if (prScope.hasScope) {
         const prSections = toPrHeadingSections(prBody);
@@ -1266,8 +1311,8 @@ export function toTaskBoundary(material) {
     planText: toTaskIssuePlanText(material),
     ...(fromPrBody ? {
       via: 'pr-body',
-      scopePatterns: material.derived?.scopePatterns ?? material.issue?.scopePatterns ?? [],
-      notDoPatterns: material.issue?.notDoPatterns ?? (material.issue?.sections?.不做 ? toScopePatterns(material.issue.sections.不做, { ignoreNegation: true }) : []),
+      scopePatterns: (material.derived?.scopePatterns ?? material.issue?.scopePatterns ?? []).filter(isPrScopePath),
+      notDoPatterns: (material.issue?.notDoPatterns ?? (material.issue?.sections?.不做 ? toScopePatterns(material.issue.sections.不做, { ignoreNegation: true, pathOnly: true, expandTestHelpers: false }) : [])).filter(isPrScopePath),
       alwaysInScope: Array.isArray(material.issue?.alwaysInScope) ? material.issue.alwaysInScope : [],
       stagePr: material.issue?.stagePr === true || (material.derived?.scopeOutside === null && /阶段合并 PR/.test(material.derived?.scopeNote ?? '')),
     } : {}),
