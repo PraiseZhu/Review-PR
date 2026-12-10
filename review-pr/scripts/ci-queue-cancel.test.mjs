@@ -73,7 +73,6 @@ test('SC2 PR responsibilities 真失败或结果没由别处给出 → 仍判 CI
     'mivo-policy 失败': baseContexts().map((c) => (c.name === 'mivo-policy' ? status('mivo-policy', 'FAILURE') : c)),
     'mivo-policy 还在等': baseContexts().map((c) => (c.name === 'mivo-policy' ? status('mivo-policy', 'PENDING') : c)),
     'mivo-policy 缺席': baseContexts().filter((c) => c.name !== 'mivo-policy'),
-    '这条 run 起过 job 才被取消': [...baseContexts(), check(100, 'PR responsibilities', 'PR metadata policy', 'CANCELLED')],
     '检查汇总里 PR metadata policy 失败': [...baseContexts(), check(90, 'PR responsibilities', 'PR metadata policy', 'FAILURE')],
   };
   for (const [label, contexts] of Object.entries(cases)) {
@@ -85,6 +84,17 @@ test('SC2 PR responsibilities 真失败或结果没由别处给出 → 仍判 CI
     const ci = judge({ runs, contexts: baseContexts() });
     assert.equal(ci.status, 'failed', conclusion);
     assert.ok(ci.failed.includes('PR responsibilities'), conclusion);
+  }
+  // 起过 job 才被取消:检查汇总里有来自这条 run(id 100)的 check run。只看 ci.status 会被 rollup 自己的失败掩盖,
+  // 这里直接核对 dropQueueCancelledRuns 没去掉它;job 本身是 SUCCESS / SKIPPED 时 rollup 不报失败,只能靠这条判定拦住。
+  for (const jobConclusion of ['CANCELLED', 'SUCCESS', 'SKIPPED']) {
+    const contexts = [...baseContexts(), check(100, 'PR responsibilities', 'PR metadata policy', jobConclusion)];
+    const kept = dropQueueCancelledRuns(toHeadCiRuns(baseRuns()), contexts, NEW_RULES);
+    assert.ok(kept.failed.includes('PR responsibilities'), `起过 job(${jobConclusion})才取消,不放过`);
+    assert.equal(kept.queueCancelled, undefined, `起过 job(${jobConclusion})`);
+    const ci = judge({ runs: baseRuns(), contexts });
+    assert.equal(ci.status, 'failed', `起过 job(${jobConclusion})`);
+    assert.ok(ci.failed.includes('PR responsibilities'), `起过 job(${jobConclusion})`);
   }
   const unreadable = judge({ runs: baseRuns(), contexts: null });
   assert.equal(unreadable.status, 'failed', '检查汇总读不到时不放宽');
