@@ -422,3 +422,86 @@ test('#171 mergeable-pending 提前释放,下一轮带 retry 重判,toGateSkip �
   assert.equal(toGateSkip({ candidate, previous: { fingerprintFields: { head: 'h' }, outcome: 'mergeable-pending', reason: 'x', retry: false },
     lastGate: { head: 'h', atMs: 1_000_000 }, nowMs: 1_000_000 + 60_000 }), null);
 });
+
+// ── #289 同一 head 重派什么都做不了时不派(toSameHeadSkip)──────────────────────────
+// 基准夹具照 #108 b8c517a 2026-12-10T13:52Z 的真实状态:上次干净通过、审查机批准和 merge-ready 都在,主干前进 CLEAN→BEHIND。
+const SH = 'b8c517aadbb43f00eb972590508e26382bdd650c';
+const SH_OLD = '0e9048dd77d3b6c23ea26ba008d889b90008b155';
+const SH_LABEL = 'mivo-review:merge-ready';
+function shInput({ step = 1, candidate = {}, diagnostics = {}, previous = {}, record = {}, live = {}, verdict, labels, gateResult = { errors: [] }, mergeReadyDropped = false } = {}) {
+  const base = step === 1
+    ? { outcome: 'review-only', reviewClean: true, approval: { status: 'verified', head: SH } }
+    : { outcome: 'findings', reviewClean: false };
+  return {
+    candidate: { head: SH, ...candidate, selectionDiagnostics: { reasonCodes: ['fingerprint-changed'], baseline: 'available', changedFields: ['mergeStateStatus'], ...diagnostics } },
+    previous: { fingerprintFields: { head: SH }, retry: false, retryAt: null, ...base, ...previous },
+    record: { cleanHead: step === 1 ? SH : null, ...record },
+    live: { meta: { headRefOid: SH, labels: labels ?? (step === 1 ? ['shared', SH_LABEL] : ['shared']) },
+      gate: { reviewerVerdict: verdict === undefined ? { state: step === 1 ? 'APPROVED' : 'CHANGES_REQUESTED', commitId: SH } : verdict, selfFindingsAtHead: null }, ...live },
+    gateResult, mergeReadyLabel: SH_LABEL, mergeReadyDropped,
+  };
+}
+
+test('#289 第一步:上次干净通过、当前 head 上审查身份的批准还在、merge-ready 已挂、入选只因状态变化 → 不派(clean-settled)', () => {
+  for (const changedFields of [['mergeStateStatus'], ['mergeStateStatus', 'updatedAt'], ['reviewDecision', 'mergeStateStatus', 'updatedAt'], ['updatedAt']]) {
+    const skip = admission.toSameHeadSkip(shInput({ diagnostics: { changedFields } }));
+    assert.equal(skip?.step, 'clean-settled', changedFields.join(','));
+    assert.deepEqual(skip.changedFields, changedFields);
+    assert.match(skip.reason, /同一版本已审完,收尾已到位/);
+  }
+});
+
+test('#289 第二步:上次发了修改意见、head 相同、只有 mergeable/mergeStateStatus 变、updatedAt 没变 → 不派(findings-base-moved)', () => {
+  for (const changedFields of [['mergeStateStatus'], ['mergeable', 'mergeStateStatus']]) {
+    assert.equal(admission.toSameHeadSkip(shInput({ step: 2, diagnostics: { changedFields } }))?.step, 'findings-base-moved', changedFields.join(','));
+  }
+  // 之后判门因这条修改意见停住、round-state 这一行被写成 changes-requested,也算
+  assert.equal(admission.toSameHeadSkip(shInput({ step: 2, previous: { outcome: 'changes-requested' } }))?.step, 'findings-base-moved');
+  // 作者就是审查账号:没有 CR,只有当前 head 上的问题清单
+  const self = shInput({ step: 2, verdict: null });
+  self.live.gate.selfFindingsAtHead = { id: 1, submittedAt: '2026-12-10T01:17:43Z' };
+  assert.equal(admission.toSameHeadSkip(self)?.step, 'findings-base-moved');
+});
+
+test('#289 SC4:必须照旧派的情况一条都不拦', () => {
+  const cases = {
+    '新 head(上一行是旧 head)': shInput({ previous: { fingerprintFields: { head: SH_OLD } } }),
+    '新 head(候选 head 与 live 不一致)': shInput({ live: { meta: { headRefOid: SH_OLD, labels: [SH_LABEL] } } }),
+    '上次 error': shInput({ previous: { outcome: 'error', reviewClean: false, retry: true } }),
+    '上次 state-changed / 取消': shInput({ previous: { outcome: 'state-changed', reviewClean: false } }),
+    '上次带 retry 标记': shInput({ previous: { retry: true } }),
+    '上次有 retryAt(等 CI / 机器人)': shInput({ previous: { retryAt: '2026-12-10T22:00:00+08:00' } }),
+    '前置门恢复但 merge-ready 没挂(要补挂)': shInput({ labels: ['shared'] }),
+    '这一轮刚摘了 merge-ready': shInput({ mergeReadyDropped: true }),
+    '本机记录没有在这个 head 挂过 merge-ready': shInput({ record: { cleanHead: SH_OLD } }),
+    '同 head 有收口全量补跑游标': shInput({ record: { pendingFinalFull: { head: SH, runId: '1' } } }),
+    '当前 head 上没有审查身份的批准(补证据后批准)': shInput({ verdict: null }),
+    '批准在旧 head 上': shInput({ verdict: { state: 'APPROVED', commitId: SH_OLD } }),
+    '批准被撤(DISMISSED)': shInput({ verdict: { state: 'DISMISSED', commitId: SH } }),
+    '#218 自解路径:审查身份最后是旧 CR': shInput({ verdict: { state: 'CHANGES_REQUESTED', commitId: SH_OLD } }),
+    '批准回执不是 verified': shInput({ previous: { approval: { status: 'pending', head: SH } } }),
+    '批准回执绑的是旧 head': shInput({ previous: { approval: { status: 'verified', head: SH_OLD } } }),
+    '上次不是干净通过': shInput({ previous: { reviewClean: false } }),
+    '判门本身有错误': shInput({ gateResult: { errors: ['x'] } }),
+    '判门要重试': shInput({ gateResult: { retry: true, errors: [] } }),
+    '入选含 approval-due': shInput({ diagnostics: { reasonCodes: ['fingerprint-changed', 'approval-due'] } }),
+    '入选含 author-notice-due': shInput({ diagnostics: { reasonCodes: ['fingerprint-changed', 'author-notice-due'] } }),
+    '入选是 no-baseline': shInput({ diagnostics: { reasonCodes: ['no-baseline'], baseline: 'missing', changedFields: [] } }),
+    '入选是 retry': shInput({ diagnostics: { reasonCodes: ['retry'], changedFields: [] } }),
+    '入选含 retry-window-expired': shInput({ diagnostics: { reasonCodes: ['fingerprint-changed', 'retry-window-expired'] } }),
+    '入选含 merge-retry-due': shInput({ diagnostics: { reasonCodes: ['fingerprint-changed', 'merge-retry-due'] } }),
+    '入选含 fix-watchdog': shInput({ diagnostics: { reasonCodes: ['fingerprint-changed', 'fix-watchdog'] } }),
+    '基线不完整': shInput({ diagnostics: { baseline: 'partial' } }),
+    '修改意见 + 有新评论或维护者裁决(updatedAt 变了,#124/#127 重判)': shInput({ step: 2, diagnostics: { changedFields: ['mergeStateStatus', 'updatedAt'] } }),
+    '修改意见 + 未解决数变了': shInput({ step: 2, diagnostics: { changedFields: ['unresolved', 'mergeStateStatus'] } }),
+    '修改意见 + CI 变了(#78 19ea2c3)': shInput({ step: 2, diagnostics: { changedFields: ['unresolved', 'ci', 'updatedAt'] } }),
+    '修改意见 + 审查身份最后一条不在当前 head': shInput({ step: 2, verdict: { state: 'CHANGES_REQUESTED', commitId: SH_OLD } }),
+    '修改意见 + 审查身份后来批准了': shInput({ step: 2, verdict: { state: 'APPROVED', commitId: SH } }),
+    '修改意见 + 上次 error': shInput({ step: 2, previous: { outcome: 'error', retry: true } }),
+    '上次是别的判门结论(threads-unresolved)': shInput({ step: 2, previous: { outcome: 'threads-unresolved' } }),
+    '上一行缺失': { ...shInput(), previous: null },
+    '候选缺诊断': { ...shInput(), candidate: { head: SH } },
+  };
+  for (const [name, input] of Object.entries(cases)) assert.equal(admission.toSameHeadSkip(input), null, name);
+  assert.equal(admission.toSameHeadSkip(), null);
+});

@@ -45,6 +45,7 @@ import {
   selectStandingViewerHumanChangesRequest,
   selectSelfFindingsAtHead,
   selectOverruledAtHead,
+  selectReviewerLatestVerdict,
 } from './lib.mjs';
 import { createPrWriteGuard } from './pr-write-guard.mjs';
 
@@ -1596,6 +1597,79 @@ test('verdict-overruled-at-head:context 把结果交给判门(gate.overruledAtHe
   const src = readFileSync(new URL('./context.mjs', import.meta.url), 'utf8');
   assert.match(src, /selectOverruledAtHead\(prReviews, \{ reviewerIdentity, headSha: meta\.headRefOid, notBefore: newestChangesRequestAt \}\)/);
   assert.match(src, /selfFindingsAtHead,\n\s+overruledAtHead,/);
+});
+
+// [same-head-skip] #289:审查身份最后一条实质 review,Mivo 前置审查据此判断同 head 重派能不能不派。
+const verdictReview = (id, login, state, commit, at) => ({ id, user: { login }, state, commit_id: commit, submitted_at: at, body: '' });
+const SAME_HEAD = 'b8c517aadbb43f00eb972590508e26382bdd650c';
+const OLD_HEAD = '0e9048dd77d3b6c23ea26ba008d889b90008b155';
+
+test('same-head-skip:取审查身份(含别名)最后一条实质 review;COMMENTED、别人的 review 不算;REST / context 两种形状都认', () => {
+  const identity = { viewerLogin: 'PraiseZhu', viewerAliases: ['praisebuild[bot]'], logins: ['praisezhu', 'praisebuild[bot]'] };
+  const reviews = [
+    verdictReview(1, 'praisebuild[bot]', 'CHANGES_REQUESTED', OLD_HEAD, '2026-12-10T10:00:00Z'),
+    verdictReview(2, 'praisebuild[bot]', 'APPROVED', SAME_HEAD.toUpperCase(), '2026-12-10T13:30:38Z'),
+    verdictReview(3, 'praisebuild[bot]', 'COMMENTED', SAME_HEAD, '2026-12-10T13:40:00Z'),
+    verdictReview(4, 'maoxinxin-xd', 'CHANGES_REQUESTED', SAME_HEAD, '2026-12-10T13:50:00Z'),
+  ];
+  assert.deepEqual(selectReviewerLatestVerdict(reviews, { reviewerIdentity: identity }),
+    { state: 'APPROVED', commitId: SAME_HEAD, id: 2, submittedAt: '2026-12-10T13:30:38Z' });
+  const gqlShape = reviews.map(({ user, submitted_at, commit_id, ...rest }) => ({ ...rest, author: { login: user.login }, submittedAt: submitted_at, commit: { oid: commit_id } }));
+  assert.equal(selectReviewerLatestVerdict(gqlShape, { reviewerIdentity: identity })?.id, 2);
+  assert.equal(selectReviewerLatestVerdict(reviews, { viewerLogin: 'PraiseZhu' })?.id, undefined, '只给 viewer、不含别名时认不出 App 的 review');
+});
+
+test('same-head-skip:批准被撤(DISMISSED)、之后自己又发 CR → 最后一条不是 APPROVED;没有实质 review / 身份为空 → null', () => {
+  const identity = { logins: ['praisebuild[bot]'] };
+  assert.equal(selectReviewerLatestVerdict([verdictReview(1, 'praisebuild[bot]', 'DISMISSED', SAME_HEAD, '2026-12-10T13:30:38Z')], { reviewerIdentity: identity })?.state, 'DISMISSED');
+  assert.equal(selectReviewerLatestVerdict([
+    verdictReview(1, 'praisebuild[bot]', 'APPROVED', SAME_HEAD, '2026-12-10T13:30:38Z'),
+    verdictReview(2, 'praisebuild[bot]', 'CHANGES_REQUESTED', SAME_HEAD, '2026-12-10T13:31:00Z'),
+  ], { reviewerIdentity: identity })?.state, 'CHANGES_REQUESTED');
+  assert.equal(selectReviewerLatestVerdict([verdictReview(1, 'praisebuild[bot]', 'COMMENTED', SAME_HEAD, 'x')], { reviewerIdentity: identity }), null);
+  assert.equal(selectReviewerLatestVerdict([verdictReview(1, 'praisebuild[bot]', 'APPROVED', SAME_HEAD, 'x')], { viewerLogin: '' }), null);
+  assert.equal(selectReviewerLatestVerdict(undefined, { reviewerIdentity: identity }), null);
+});
+
+test('same-head-skip:context 把结果交给判门(gate.reviewerVerdict),零额外 gh 调用', () => {
+  const src = readFileSync(new URL('./context.mjs', import.meta.url), 'utf8');
+  assert.match(src, /const reviewerVerdict = selectReviewerLatestVerdict\(prReviews, \{ reviewerIdentity \}\);/);
+  assert.match(src, /overruledAtHead,\n\s+reviewerVerdict,/);
+});
+
+test('same-head-skip:nextRoundState 对带 sameHeadSkip 的 unchanged 结果保留上一行结论,只换基线;上一行不是同一 head 或结果要重试时照常写', async () => {
+  const ROUND = await import('./review-round.mjs');
+  const now = Date.parse('2026-12-10T13:52:00Z');
+  const row = (over = {}) => ({ number: 108, title: 't', url: 'u', createdAt: '2026-12-09T18:17:09Z', head: SAME_HEAD, headRefName: 'x', baseRefName: 'main',
+    base: 'c'.repeat(40), updatedAt: '2026-12-10T13:30:56Z', isDraft: false, unresolved: 0, ci: 'SUCCESS', mergeable: 'MERGEABLE', mergeStateStatus: 'BEHIND', reviewDecision: null, ...over });
+  const approval = { status: 'verified', reviewId: '6280757049', head: SAME_HEAD };
+  const prevRow = { fingerprint: 'old', fingerprintFields: { ...ROUND.fingerprintMaterial(row({ mergeStateStatus: 'CLEAN' }), []) }, outcome: 'review-only',
+    reason: '审查通过,已 Approve', reviewClean: true, approval, retry: false, retryAt: null, dependencyPrs: [], checkedAt: 'old' };
+  const previous = { version: 1, mode: 'review-only', prs: { 108: prevRow } };
+  const manifest = ROUND.createCandidateList({ repo: 'o/r', snapshot: [row()], mode: 'review-only', state: previous, now });
+  const plan = ROUND.makeReviewPlan(manifest, [{ ok: true, pr: 108, meta: { state: 'OPEN', headRefOid: SAME_HEAD }, dependencies: [] }]);
+  const result = (over = {}) => ({ runId: plan.runId, mode: 'review-only', pr: 108, head: SAME_HEAD, enteredReview: false, reviewed: false, reviewClean: false,
+    merged: false, outcome: 'unchanged', reason: '同一版本已审完,收尾已到位', errors: [], warnings: [], sameHeadSkip: { step: 'clean-settled' }, ...over });
+  const kept = ROUND.nextRoundState(plan, ROUND.collectRoundResults(plan, [result()]), previous, now).prs[108];
+  assert.equal(kept.outcome, 'review-only');
+  assert.equal(kept.reason, '审查通过,已 Approve');
+  assert.equal(kept.reviewClean, true);
+  assert.deepEqual(kept.approval, approval);
+  assert.equal(kept.fingerprintFields.mergeStateStatus, 'BEHIND');
+  assert.notEqual(kept.fingerprint, 'old');
+  assert.notEqual(kept.checkedAt, 'old');
+  assert.equal(kept.sameHeadSkip.step, 'clean-settled');
+  // 没带 sameHeadSkip 的 unchanged、上一行是别的 head、结果要重试:照常按结果写
+  for (const [name, over, prev] of [
+    ['没带 sameHeadSkip', { sameHeadSkip: undefined }, previous],
+    ['结果要重试', { retry: true }, previous],
+    ['上一行是旧 head', {}, { ...previous, prs: { 108: { ...prevRow, fingerprintFields: { ...prevRow.fingerprintFields, head: OLD_HEAD } } } }],
+  ]) {
+    const written = ROUND.nextRoundState(plan, ROUND.collectRoundResults(plan, [result(over)]), prev, now).prs[108];
+    assert.equal(written.outcome, 'unchanged', name);
+    assert.equal(written.reviewClean, false, name);
+    assert.equal(written.approval, undefined, name);
+  }
 });
 
 test('同一账号上人工 Request Changes 仍有效:审查机后发的 CR 盖不掉,context 不自解、approve 拒绝', () => {

@@ -387,3 +387,60 @@ export function toGateSkip({ candidate, previous, lastGate, nowMs }) {
     ...(lastGate.actions === 0 ? { gate: { actions: [] } } : {}) };
 }
 
+
+/**
+ * 同一 head 重派能不能不派(#289)。服务器审完会自己写 PR(Approve、贴 merge-ready、发修改意见),这些写入改了
+ * reviewDecision / mergeStateStatus / unresolved / updatedAt,下一轮就当成「状态有变化」再送审一次;服务器同 head 只会沿用结论,
+ * 什么也做不了,却占一个槽位 3~4 分钟。判门送审前在这里拦,两种情况(全部条件成立才拦,缺一样照旧派):
+ *
+ * 第一步 clean-settled:上次干净通过、收尾已到位。
+ *   - 入选原因只有 fingerprint-changed(没有 retry、approval-due、author-notice-due 等待办),基线完整;
+ *   - 上一行(round-state)就是当前 head、没有 retry / retryAt,outcome=review-only、reviewClean,批准回执 verified 且绑当前 head;
+ *   - 本机记录 cleanHead 就是当前 head(服务器在这个 head 上挂过 merge-ready),没有这个 head 的收口全量补跑游标;
+ *   - 审查身份最后一条实质 review 是当前 head 上的 APPROVED(没被撤、没被自己的 CR 盖掉);
+ *   - 本轮前置门通过(调用方只在送审路径调用)、判门没有错误或重试,merge-ready 现在挂着、这一轮也没摘。
+ * 第二步 findings-base-moved:上次发了修改意见、只是主干前进。
+ *   - 入选原因只有 fingerprint-changed,变化字段只在 mergeable / mergeStateStatus 里(updatedAt 没变:没有新评论、裁决);
+ *   - 上一行就是当前 head、没有 retry / retryAt,outcome=findings(服务器发了修改意见),或 changes-requested(之后判门因这条
+ *     修改意见停住、覆盖了这一行);
+ *   - 修改意见已在当前 head 上发出:审查身份最后一条实质 review 是当前 head 上的 CHANGES_REQUESTED,或作者就是审查账号时
+ *     当前 head 上的问题清单(gate.selfFindingsAtHead);
+ *   - 没有这个 head 的收口全量补跑游标,判门没有错误或重试。
+ * 任一项读不到(字段缺失、形状不对)都按「不成立」处理,照旧派。返回 {step, reason, changedFields} 或 null。
+ */
+export const SAME_HEAD_SKIP_REASONS = Object.freeze({
+  'clean-settled': '同一版本已审完,收尾已到位(批准和 merge-ready 都在),沿用上次结论,不再送服务器',
+  'findings-base-moved': '同一版本已发过修改意见,只是主干前进,沿用上次结论,等作者推新提交',
+});
+const BASE_MOVE_FIELDS = new Set(['mergeable', 'mergeStateStatus']);
+const FINDINGS_OUTCOMES = new Set(['findings', 'changes-requested']);
+
+export function toSameHeadSkip({ candidate, previous, record, live, gateResult, mergeReadyLabel, mergeReadyDropped = false } = {}) {
+  const head = String(candidate?.head ?? '');
+  const diagnostics = candidate?.selectionDiagnostics;
+  const codes = diagnostics?.reasonCodes;
+  const changedFields = diagnostics?.changedFields;
+  if (!/^[0-9a-f]{40}$/i.test(head) || !Array.isArray(codes) || codes.length !== 1 || codes[0] !== 'fingerprint-changed') return null;
+  if (diagnostics.baseline !== 'available' || !Array.isArray(changedFields) || changedFields.length === 0) return null;
+  if (!previous || previous.fingerprintFields?.head !== head || previous.retry === true || previous.retryAt) return null;
+  if (live?.meta?.headRefOid !== head) return null;
+  if (gateResult?.retry === true || (gateResult?.errors ?? []).length > 0) return null;
+  if (record?.pendingFinalFull?.head === head) return null;
+  const verdict = live?.gate?.reviewerVerdict;
+  const verdictAtHead = (state) => verdict?.state === state && verdict.commitId === head.toLowerCase();
+  if (previous.outcome === 'review-only') {
+    const labels = Array.isArray(live?.meta?.labels) ? live.meta.labels : [];
+    const settled = previous.reviewClean === true && previous.approval?.status === 'verified' && previous.approval.head === head
+      && record?.cleanHead === head && verdictAtHead('APPROVED')
+      && Boolean(mergeReadyLabel) && labels.includes(mergeReadyLabel) && mergeReadyDropped !== true;
+    return settled ? { step: 'clean-settled', reason: SAME_HEAD_SKIP_REASONS['clean-settled'], changedFields: [...changedFields] } : null;
+  }
+  // 上次服务器发了修改意见(findings),或之后判门已因这条修改意见停住(changes-requested,会覆盖 round-state 这一行):
+  // 两种都要求审查身份的修改意见确实在当前 head 上,别人的 Request Changes 不算。
+  if (FINDINGS_OUTCOMES.has(previous.outcome)) {
+    const baseOnly = changedFields.every((field) => BASE_MOVE_FIELDS.has(field));
+    const posted = verdictAtHead('CHANGES_REQUESTED') || Boolean(live?.gate?.selfFindingsAtHead);
+    return baseOnly && posted ? { step: 'findings-base-moved', reason: SAME_HEAD_SKIP_REASONS['findings-base-moved'], changedFields: [...changedFields] } : null;
+  }
+  return null;
+}

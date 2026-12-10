@@ -14,7 +14,7 @@ const section = /^\/\/ ── 补任务 issue\(#246[\s\S]*?(?=^\/\/ ── 审�
 assert.ok(section, '找不到 round.mjs 的补任务 issue 段');
 assert.match(source, /try \{ ensureTaskIssue\(ctx, task, live, result\); \} catch \(error\) \{[\s\S]{0,120}result\.warnings = \[\.\.\.\(result\.warnings \?\? \[\]\), `自动任务 issue:异常/,
   '补任务 issue 包在 try 里,异常只记 warning');
-assert.match(source, /if \(result\.gate\?\.taskScope\?\.missing\) \{\n    if \(!dry\) dropStaleMergeReady\([\s\S]*?return finishGate\(ctx, task, result, toLiveBlockers\(live\)\);\n  \}\n  return \(await holdForFuse\(ctx, task, live, result\)\) \?\? dispatchReview\(ctx, task, \{ tier: decision\.tier, action: 'review' \}/,
+assert.match(source, /if \(result\.gate\?\.taskScope\?\.missing\) \{\n    if \(!dry\) dropStaleMergeReady\([\s\S]*?return finishGate\(ctx, task, result, toLiveBlockers\(live\)\);\n  \}\n  return \(await holdForFuse\(ctx, task, live, result\)\) \?\? sameHeadSkipFor\(ctx, task, live, result, \{ mergeReadyDropped \}\)\n\s+\?\? dispatchReview\(ctx, task, \{ tier: decision\.tier, action: 'review' \}/,
   '补任务 issue 与缺范围拦停在判门送审之前');
 
 const R = 'o/r';

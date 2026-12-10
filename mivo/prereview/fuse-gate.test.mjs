@@ -12,7 +12,8 @@ import { toFuseRecipients, toFuseNotifyText, toFuseRosterRepos, toFuseForwardNot
 const source = readFileSync(new URL('./round.mjs', import.meta.url), 'utf8');
 const section = /^\/\/ ── 审查熔断\(#209\)[\s\S]*?(?=^async function executeGateAction)/m.exec(source)?.[0];
 assert.ok(section, '找不到 round.mjs 的审查熔断段');
-assert.match(source, /return \(await holdForFuse\(ctx, task, live, result\)\) \?\? dispatchReview\(ctx, task, \{ tier: decision\.tier, action: 'review' \}/,
+// #289:熔断之后、派审之前多一道「同 head 重派什么都做不了就不派」(sameHeadSkipFor),熔断仍在最前。
+assert.match(source, /return \(await holdForFuse\(ctx, task, live, result\)\) \?\? sameHeadSkipFor\(ctx, task, live, result, \{ mergeReadyDropped \}\)\n\s+\?\? dispatchReview\(ctx, task, \{ tier: decision\.tier, action: 'review' \}/,
   '判门送审前必须先过 holdForFuse');
 assert.match(source, /try \{ await remindRosterGap\(task, live\); \} catch \(error\) \{ log\('roster-check-error'/, '判门读完 context 后要先核对作者在不在名册,出错只记日志');
 assert.match(source, /if \(next\.dispatch\) return \(await holdForFuse\(ctx, task, live, result\)\) \?\? dispatchReview\(/, '受保护路径复核派审前也要过 holdForFuse');
