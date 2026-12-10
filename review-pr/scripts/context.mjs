@@ -35,7 +35,7 @@ import { atomicWriteJson, fetchStaleRebase, fetchAllReviewThreads, fetchGraphqlC
 // [MIVO-PATCH identity-env]
 import { viewerLoginOverride, readReviewIdentity, isReviewIdentity } from './lib.mjs';
 // [MIVO-PATCH exempt-authors / slack-release / issue-comment-release / issue-binding / protected-signoff / ci-ignore / ui-evidence / self-review]
-import { countDiffLines, isSignoffExemptAuthor, selectDiscussionIssueReleases, latestIssueRelease, evaluateProtectedPathRelease, filterIgnoredCiContexts, ciMergeStateIgnoring, onlyOwnRequiredChecksPending, toMaintainerAuthorBlock, CI_ROLLUP_UNREADABLE_BLOCKER, isUiEvidenceRequired, uiEvidenceNeedsAdminLookup, isAdminPermission, declaresNoUiChange, isAutomatedViewerReview, selectStandingViewerHumanChangesRequest, selectSelfFindingsAtHead, selectOverruledAtHead } from './lib.mjs';
+import { countDiffLines, isSignoffExemptAuthor, selectDiscussionIssueReleases, latestIssueRelease, evaluateProtectedPathRelease, filterIgnoredCiContexts, ciMergeStateIgnoring, onlyOwnRequiredChecksPending, toMaintainerAuthorBlock, CI_ROLLUP_UNREADABLE_BLOCKER, isUiEvidenceRequired, uiEvidenceNeedsAdminLookup, isAdminPermission, declaresNoUiChange, isAutomatedViewerReview, selectStandingViewerHumanChangesRequest, selectSelfFindingsAtHead, selectOverruledAtHead, selectReviewerLatestVerdict } from './lib.mjs';
 import { filePatchHashesFromDiff, saveBotSettleSnapshot, toPreviousSettleForHead } from './lib.mjs'; // [MIVO-PATCH bot-settle-base-only]
 import { loadReviewState, reviewSelection } from './review-state.mjs';
 import { classifyBasePrLookup, applyGateBase } from './review-dependencies.mjs';
@@ -1256,6 +1256,8 @@ try {
   // 自解死锁的重审不会放行(服务器不 Approve,旧 CR 还在),判门据此不再送审(mivo/lib/gates.mjs)。新 head 上没有这个结论,照常重审。
   const newestChangesRequestAt = changesRequestedReviews.reduce((latest, r) => (String(r.submittedAt ?? '') > latest ? String(r.submittedAt ?? '') : latest), '');
   const overruledAtHead = selectOverruledAtHead(prReviews, { reviewerIdentity, headSha: meta.headRefOid, notBefore: newestChangesRequestAt });
+  // [MIVO-PATCH same-head-skip] #289:审查身份最后一条实质 review(状态、所在 commit)。Mivo 前置审查据此判断同 head 重派能不能不派。零额外 gh 调用。
+  const reviewerVerdict = selectReviewerLatestVerdict(prReviews, { reviewerIdentity });
   const STANDING_HUMAN_CR_BLOCKER = '审查账号上有维护者本人的 Request Changes，需本人 Approve 或 dismiss 后再审';
 
   // ── 1.6.5.3 评论类:bot 总结评论 + reviewer 历史打回(issue comment 形式)──
@@ -1862,6 +1864,7 @@ try {
       selfBlockedResolvable,
       selfFindingsAtHead,
       overruledAtHead,
+      reviewerVerdict,
       staleRebase,
       botSettle,
       gatePass,

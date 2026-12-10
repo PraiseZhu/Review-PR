@@ -58,7 +58,7 @@ function makeWorld({ rules = [SCAN_RULE], rulesStatus = 'ok', runs = [check()], 
     sandbox.api.dropStaleMergeReady({ meta: { labels, ...meta } }, { pr, head, baseRefName: base }, result, decision);
     return result;
   };
-  return { drop, sweep: (issues, busy = new Set()) => sandbox.api.dropSupersededMergeReady(issues, busy), gh, deletes, logs, files };
+  return { drop, sweep: (issues, busy = new Set()) => sandbox.api.dropSupersededMergeReady(issues, busy), api: sandbox.api, gh, deletes, logs, files };
 }
 
 test('SC12:Mini 空闲扫描只摘新仓已换 head 的自有标签，保留仓方标签和忙碌 PR', () => {
@@ -147,4 +147,12 @@ test('读代码扫描事实时出意外(gh 起不来、缓存文件损坏):按�
   corrupt.files.set('/state/mivo/code-scan-rules.json', null);
   corrupt.drop();
   assert.equal(corrupt.deletes.length, 1);
+});
+
+test('#289:标签判定为不再成立时返回 true(判门据此照常派审,让服务器补挂);标签仍成立、没挂标签时不返回 true', () => {
+  const call = (world, labels = [LABEL]) => world.api.dropStaleMergeReady({ meta: { labels } }, { pr: 7, head: 'head-7', baseRefName: 'main' }, { warnings: [] }, { stage: 'review', outcome: null });
+  assert.equal(call(makeWorld({ runs: [check({ conclusion: 'failure', output: { title: '2 new alerts' } })] })), true, '代码扫描稳定不通过:摘');
+  assert.equal(call(makeWorld({ cleanHead: 'head-old' })), true, '审查通过的 head 不是当前 head:摘');
+  assert.notEqual(call(makeWorld()), true, '标签仍成立');
+  assert.notEqual(call(makeWorld(), []), true, '没挂标签');
 });

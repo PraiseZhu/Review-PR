@@ -558,11 +558,24 @@ export function nextRoundState(plan, payload, previous = {}, now = Date.now()) {
     // by fingerprinting a post-action state we did not actually review.
     const original = plan.manifest.snapshot.find((p) => p.number === result.pr);
     const observation = observeCandidateFingerprint(original, plan.manifest.snapshot, prs[result.pr], dependencyPrs);
+    const selfWriteReceipts = (Array.isArray(result.selfWriteReceipts) ? result.selfWriteReceipts : [])
+      .filter((receipt) => receipt?.repo === plan.repo && receipt.pr === result.pr && receipt.head === original.head &&
+        writeSecond(receipt.beforeUpdatedAt) !== null && writeSecond(receipt.updatedAt) !== null);
+    // [MIVO-PATCH same-head-skip] #289:Mivo 前置判定同一 head 重派什么都做不了、没送审(结果 outcome=unchanged、带 sameHeadSkip)。
+    // 这一行保留上次的结论字段(outcome、reason、reviewClean、approval 等),只换成本轮(审之前)的观察做基线、更新检查时间和轮次,
+    // 下一轮同样状态不再入选。上一行不是同一 head、或这次结果本身有错误要重试时,照常按结果写。
+    const kept = prs[result.pr];
+    if (result.sameHeadSkip && result.outcome === 'unchanged' && kept && kept.fingerprintFields?.head === original.head &&
+        result.retry !== true && !result.errors?.length) {
+      prs[result.pr] = { ...kept, fingerprint: observation.fingerprint, fingerprintFields: observation.material, selfWriteReceipts,
+        dependencyPrs, checkedAt: formatLocalIso(now), retry: false, retryAt: null,
+        sameHeadSkip: { step: result.sameHeadSkip.step ?? null, at: formatLocalIso(now) },
+        ...(roundCreatedAt ? { roundRunId: plan.runId, roundCreatedAt } : {}) };
+      continue;
+    }
     prs[result.pr] = { fingerprint: observation.fingerprint,
       fingerprintFields: observation.material,
-      selfWriteReceipts: (Array.isArray(result.selfWriteReceipts) ? result.selfWriteReceipts : [])
-        .filter((receipt) => receipt?.repo === plan.repo && receipt.pr === result.pr && receipt.head === original.head &&
-          writeSecond(receipt.beforeUpdatedAt) !== null && writeSecond(receipt.updatedAt) !== null),
+      selfWriteReceipts,
       dependencyPrs, checkedAt: formatLocalIso(now), outcome: result.outcome, reason: result.reason,
       ...(result.outcome === 'merge-blocked' ? { mergeRetryVersion: MERGE_RETRY_VERSION } : {}),
       ...(result.fixHandoff ? { fixHandoff: result.fixHandoff } : {}),

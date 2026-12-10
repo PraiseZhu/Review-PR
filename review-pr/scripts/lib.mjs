@@ -4086,6 +4086,28 @@ export function selectOverruledAtHead(reviews, { headSha, reviewerIdentity, view
 }
 
 /**
+ * [MIVO-PATCH same-head-skip] 审查身份集合里的人最后一条实质 review(APPROVED / CHANGES_REQUESTED / DISMISSED)。
+ * 被 dismiss 的 review 在 GitHub 上状态会改成 DISMISSED,所以「批准被撤」时这里拿到的是 DISMISSED,不是 APPROVED。
+ * 返回 {state, commitId(小写), id, submittedAt};审查身份没有实质 review、或身份为空时返回 null。
+ * Mivo 前置审查据此判断「同一 head 已审完、批准还在」或「修改意见已在当前 head 上发出」,决定这次同 head 重派能不能不派。
+ * 兼容 REST 与 context 两种字段形态;提交时间相同时取列表里靠后的一条(REST 按时间正序返回)。
+ */
+export function selectReviewerLatestVerdict(reviews, { reviewerIdentity, viewerLogin } = {}) {
+  const identity = toReviewIdentity(reviewerIdentity ?? viewerLogin);
+  if (identity.logins.length === 0) return null;
+  let latest = null;
+  for (const review of Array.isArray(reviews) ? reviews : []) {
+    const state = String(review?.state ?? '').toUpperCase();
+    if (!['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(state)) continue;
+    if (!isReviewIdentity(reviewRecordActor(review), identity)) continue;
+    const submittedAt = String(review?.submittedAt ?? review?.submitted_at ?? '');
+    if (latest && submittedAt < latest.submittedAt) continue;
+    latest = { state, commitId: String(review?.commit?.oid ?? review?.commit_id ?? '').toLowerCase(), id: review?.id ?? null, submittedAt };
+  }
+  return latest;
+}
+
+/**
  * [MIVO-PATCH self-review] 审查账号上维护者本人仍有效的 Request Changes。
  * GitHub 与 latestSubstantiveReviews 都按登录名只留最后一条实质 review,审查机后发的
  * CR / Approve 会盖掉更早的人工 CR(#941:人工 CR 5506920945 被审查机 CR 5512930585 盖掉)。

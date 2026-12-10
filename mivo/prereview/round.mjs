@@ -27,7 +27,7 @@ import { toKeyStatus, toKeyStatusReason } from '../lib/key-status.mjs';
 import { previousFromResult, splitDiffByFile } from '../lib/scope.mjs';
 import { loadTaskIssueMode, readTaskIssue, toAutoTaskIssue, isAutoTaskIssue, AUTO_LINK_MARKER, hasPrBodyScope, hasPrScopeQuestion, PR_SCOPE_QUESTION_MARKER } from '../lib/task-issue.mjs';
 import { toRetryDecision, toFailureRecord, toDispatchAttempt, toCompletedRunsRecord } from '../lib/retry.mjs';
-import { ADMIT_INTERVAL_MS, MAX_EXEC_MINUTES, MAX_QUEUE_MINUTES, toAdmissionDecision, toFreeSlots, toBusyPrs, canReleaseDeferredGate, toHeldWake, toOutcomeWake, toCiWake, toActionsRunsState, toCiRunsWake, CI_RUNS_SWEEP_EVERY_MS, CI_RUNS_MAX_WATCHED, toRunTiming, toDispatchFailure, findDispatchRun, toDispatchAutoResolution, toGateSkip, isGateSkipCandidate, RUNNER_READ_EVERY_MS, toOnlineRunners, toParallelLimit, toDraftMergeReadyPrs } from '../lib/admission.mjs';
+import { ADMIT_INTERVAL_MS, MAX_EXEC_MINUTES, MAX_QUEUE_MINUTES, toAdmissionDecision, toFreeSlots, toBusyPrs, canReleaseDeferredGate, toHeldWake, toOutcomeWake, toCiWake, toActionsRunsState, toCiRunsWake, CI_RUNS_SWEEP_EVERY_MS, CI_RUNS_MAX_WATCHED, toRunTiming, toDispatchFailure, findDispatchRun, toDispatchAutoResolution, toGateSkip, isGateSkipCandidate, RUNNER_READ_EVERY_MS, toOnlineRunners, toParallelLimit, toDraftMergeReadyPrs, toSameHeadSkip } from '../lib/admission.mjs';
 import { reconcileOrphanHold } from '../deploy/orphan-hold.mjs';
 import { toFuseRecipients, toFuseNotifyText, sendFuseNotice, toFuseRosterRepos, toFuseForwardNote, isBotLogin, selectRosterEmail, findFeishuUsers } from '../lib/feishu-notify.mjs';
 import { loadOrgRosters } from '../../review-pr/scripts/lib.mjs';
@@ -1271,7 +1271,8 @@ async function handleTask(ctx, task) {
   // 作者是维护者、受保护路径自动放行:不发「转人工审核」提醒,作者提醒回执记 deduplicated(轮次汇总要求 protected 有终态)。
   if (decision.autoRelease) result.authorNotice = toAutoReleaseNotice({ head: task.head, by: decision.autoRelease.by });
   if (!dry) syncDisplayLabels(live, task, result);
-  if (!dry) dropStaleMergeReady(live, task, result, decision);
+  // 这一轮摘了 merge-ready(标签不再成立)时,同 head 重派要照常派,让服务器按规则补挂或说明(#289)。
+  const mergeReadyDropped = !dry && dropStaleMergeReady(live, task, result, decision) === true;
 
   if (decision.stage === 'protected' && decision.outcome === 'protected') {
     // 受保护路径的人工放行(维护者 Approve / 确认 issue 上的「同意放行」,不绑 head)成立:review-pr 还没写成功就派
@@ -1296,7 +1297,23 @@ async function handleTask(ctx, task) {
     if (!dry) dropStaleMergeReady(live, task, result, { stage: 'format', outcome: 'format', reason: 'PR 正文范围缺失' });
     return finishGate(ctx, task, result, toLiveBlockers(live));
   }
-  return (await holdForFuse(ctx, task, live, result)) ?? dispatchReview(ctx, task, { tier: decision.tier, action: 'review' }, result, toLiveBlockers(live));
+  return (await holdForFuse(ctx, task, live, result)) ?? sameHeadSkipFor(ctx, task, live, result, { mergeReadyDropped, decision })
+    ?? dispatchReview(ctx, task, { tier: decision.tier, action: 'review' }, result, toLiveBlockers(live));
+}
+
+// 同一 head 重派什么都做不了时不派(#289,判据见 lib/admission.mjs toSameHeadSkip):记 same-head-skip 事件,结果记 unchanged
+// 并带 sameHeadSkip,收尾时 round-state 这一行保留上次的结论字段,只更新基线和检查时间(review-round.mjs nextRoundState)。
+// 读不到候选、上一行或本机记录时照常派。
+function sameHeadSkipFor(ctx, task, live, result, { mergeReadyDropped = false, decision = null } = {}) {
+  const candidate = (ctx.plan.manifest?.candidates ?? []).find((item) => item.number === task.pr);
+  if (!candidate || candidate.head !== task.head) return null;
+  const previous = readJson(join(CONFIG.stateDir, roundStateKey(), 'round-state.json'), null)?.prs?.[task.pr];
+  const skip = toSameHeadSkip({ candidate, previous, record: loadStore().prs[task.pr] ?? {}, live, gateResult: result, gateDecision: decision,
+    mergeReadyLabel: CONFIG.profile.mergeReadyLabel ?? MERGE_READY_LABEL, mergeReadyDropped });
+  if (!skip) return null;
+  log('same-head-skip', { pr: task.pr, head: task.head, step: skip.step, changedFields: skip.changedFields, lastOutcome: previous.outcome });
+  return finishGate(ctx, task, { ...result, outcome: 'unchanged', reason: skip.reason,
+    sameHeadSkip: { step: skip.step, changedFields: skip.changedFields, lastOutcome: previous.outcome } }, toLiveBlockers(live));
 }
 
 // ── 补任务 issue(#246,总 issue PraiseZhu/Review-PR#132 D20)与 PR 正文范围提问(#275)────
@@ -1778,6 +1795,8 @@ function dropStaleMergeReady(live, task, result, decision, { headOnly = false } 
     { cwd: CONFIG.repoRoot, env: ENV, allowFail: true });
   if (!r.ok && !/404/.test(r.stderr)) result.warnings.push(`${label} 没摘掉:${r.stderr.trim().slice(0, 200)}`);
   else if (r.ok) log('merge-ready-dropped', { pr: task.pr, head: task.head, reason: gateReason ?? 'head-changed' });
+  // 标签判定为不再成立(不论摘没摘掉):同 head 重派判定据此照常派(#289)。
+  return true;
 }
 
 // 草稿 PR 上不再成立的 review:merge-ready(2026-11-06 xindong/mivo-canvas-plugin#1927 转草稿后标签挂了 1 小时 24 分)。
