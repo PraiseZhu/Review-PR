@@ -626,6 +626,28 @@
    ]
   },
   {
+   "id": "round.ghRead.313ca12c54",
+   "source": {
+    "file": "mivo/prereview/round.mjs",
+    "callee": "ghRead",
+    "sig": "313ca12c54",
+    "count": 1
+   },
+   "flows": [
+    "mini"
+   ],
+   "cases": [
+    {
+     "name": "sample",
+     "argv": [
+      "api",
+      "repos/xindong/mivo-canvas-plugin/actions/runs?head_sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&per_page=100"
+     ],
+     "expected": "app"
+    }
+   ]
+  },
+  {
    "id": "round.ghRead.8974906f9a",
    "source": {
     "file": "mivo/prereview/round.mjs",
