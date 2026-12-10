@@ -28,7 +28,7 @@
 // --diff-output <absolute-file>:原子保存本次实际扫描的 diff，供 roundDir 内材料复用。
 // --cached-context <file>:仅复用同 head/base 且 hash 一致的 diff/files；其余资料实时重取。
 
-import { parseRepo, parsePR, gh, ghJson, ghGraphql, classifyHeadChecks, fetchCiRollup, classifyRollupContexts, evaluateCiStatus, probeBranchProtection, loadOrgRosters, parseRosterLine, print, fail, fetchOpenPrSnapshot, computePrSetFingerprint, SCAN_STATE_FILE, spawnScriptJson, mapPool, parseLastHoldMarker, parseSignoffReleaseEvents, selectTrustedSignoffReleases, SIGNOFF_LABEL_DEFAULT, LEGACY_GATE_LABELS, parseFingerprintGuard, matchPathPatterns, loadRules, loadMaintainerAuthoritySnapshot, evaluateMaintainerApprovalPolicy, isApprovalPendingReviewDecision, evaluateSignoffBlocking, botCheckActivity, evaluateBotSettleSinceReady, toHeadPushedAt, evaluateMaintainerReview, latestSubstantiveReviews, RISKY_HARD_BASE_PATTERNS, RISKY_SOFT_BASE_PATTERNS, REMOVED_GUARD_RE, COMMENT_ONLY_RE, scanBoundaryLine, matchNewDependency, loadDisplayLabelConfig, computeDisplayLabels, stateFile, isUiTestPath, fetchPrCommentsWithAuthorType, isBotComment } from './lib.mjs';
+import { parseRepo, parsePR, gh, ghJson, ghGraphql, classifyHeadChecks, dropQueueCancelledRuns, fetchCiRollup, classifyRollupContexts, evaluateCiStatus, probeBranchProtection, loadOrgRosters, parseRosterLine, print, fail, fetchOpenPrSnapshot, computePrSetFingerprint, SCAN_STATE_FILE, spawnScriptJson, mapPool, parseLastHoldMarker, parseSignoffReleaseEvents, selectTrustedSignoffReleases, SIGNOFF_LABEL_DEFAULT, LEGACY_GATE_LABELS, parseFingerprintGuard, matchPathPatterns, loadRules, loadMaintainerAuthoritySnapshot, evaluateMaintainerApprovalPolicy, isApprovalPendingReviewDecision, evaluateSignoffBlocking, botCheckActivity, evaluateBotSettleSinceReady, toHeadPushedAt, evaluateMaintainerReview, latestSubstantiveReviews, RISKY_HARD_BASE_PATTERNS, RISKY_SOFT_BASE_PATTERNS, REMOVED_GUARD_RE, COMMENT_ONLY_RE, scanBoundaryLine, matchNewDependency, loadDisplayLabelConfig, computeDisplayLabels, stateFile, isUiTestPath, fetchPrCommentsWithAuthorType, isBotComment } from './lib.mjs';
 import { fetchDiscussionIssueComments } from './lib.mjs';
 import { readFileSync } from 'node:fs';
 import { atomicWriteJson, fetchStaleRebase, fetchAllReviewThreads, fetchGraphqlConnection, fetchRestPages } from './lib.mjs';
@@ -1199,7 +1199,8 @@ try {
   const rawRollupContexts = fetchCiRollup(slug, pr);
   const rollupContexts = filterIgnoredCiContexts(rawRollupContexts, prRules);
   const rollup = rollupContexts ? classifyRollupContexts(rollupContexts) : null;
-  const { ciRuns } = classifyHeadChecks(slug, meta.headRefOid);
+  // [MIVO-PATCH ci-queue-cancel] 登记过的 workflow 排队被顶掉(一个 job 没起、必需状态已成功)不算 CI 失败(#287)。
+  const ciRuns = dropQueueCancelledRuns(classifyHeadChecks(slug, meta.headRefOid).ciRuns, rawRollupContexts, prRules);
   const ci = evaluateCiStatus({ rollup, ciRuns, mergeStateStatus: ciMergeStateIgnoring(meta.mergeStateStatus, rawRollupContexts, prRules) });
   const workflowsAwaitingApproval = ciRuns ? ciRuns.awaiting : null; // null=未查/查不到;[]=无;非空=待批清单
   const hasWorkflowsAwaiting = Array.isArray(workflowsAwaitingApproval) && workflowsAwaitingApproval.length > 0;

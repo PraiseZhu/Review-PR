@@ -23,7 +23,7 @@
 //     --expected-authority-digest <digest>
 // 所有作者都必须传已审查 head SHA 与 authority digest;任一缺失/变化时所有 merge route 都不可用。
 
-import { parseRepo, parsePR, ghJson, ghGraphql, gh, classifyHeadChecks, fetchCiRollup, fetchCheckRunsWithApps, classifyRollupContexts, evaluateCiStatus, fetchStaleRebase, probeBranchProtection, loadRules, fetchMaintainerAuthority, evaluateMaintainerApprovalPolicy, evaluateApprovalExemption, evaluateMaintainerReview, isApprovalPendingReviewDecision, evaluateNormalMergeAvailable, evaluateApprovalExemptAdminMerge, evaluateAdminBranchRules, fetchAllReviewThreads, latestSubstantiveReviews, print, fail, evaluateBotSettleSinceReady, toHeadPushedAt, botCheckActivity, matchPathPatterns, toMaintainerAuthorBlock, viewerLoginOverride, normalizeReviewActor, CI_ROLLUP_UNREADABLE_BLOCKER, SIGNOFF_LABEL_DEFAULT, LEGACY_GATE_LABELS } from './lib.mjs';
+import { parseRepo, parsePR, ghJson, ghGraphql, gh, classifyHeadChecks, dropQueueCancelledRuns, fetchCiRollup, fetchCheckRunsWithApps, classifyRollupContexts, evaluateCiStatus, fetchStaleRebase, probeBranchProtection, loadRules, fetchMaintainerAuthority, evaluateMaintainerApprovalPolicy, evaluateApprovalExemption, evaluateMaintainerReview, isApprovalPendingReviewDecision, evaluateNormalMergeAvailable, evaluateApprovalExemptAdminMerge, evaluateAdminBranchRules, fetchAllReviewThreads, latestSubstantiveReviews, print, fail, evaluateBotSettleSinceReady, toHeadPushedAt, botCheckActivity, matchPathPatterns, toMaintainerAuthorBlock, viewerLoginOverride, normalizeReviewActor, CI_ROLLUP_UNREADABLE_BLOCKER, SIGNOFF_LABEL_DEFAULT, LEGACY_GATE_LABELS } from './lib.mjs';
 import { filePatchHashesFromPullFiles, saveBotSettleSnapshot, toPreviousSettleForHead } from './lib.mjs'; // [MIVO-PATCH bot-settle-base-only]
 import { REVIEW_CHANGES_REQUESTED_BLOCKER } from './merge-retry.mjs';
 import { filterIgnoredCiContexts, ciMergeStateIgnoring } from './lib.mjs'; // [MIVO-PATCH ci-ignore]
@@ -197,7 +197,8 @@ try {
   const checkRunsWithApps = fetchCheckRunsWithApps(slug, m.headRefOid);
   // [MIVO-PATCH code-scan-gate] 目标分支的 code_scanning / code_quality 规则(一次 REST)+ 上面已读的 check run,事实交给 Mivo 的 toCodeScanGate 判。
   const codeScanRules = fetchCodeScanRules(slug, m.baseRefName);
-  const { ciRuns } = classifyHeadChecks(slug, m.headRefOid);
+  // [MIVO-PATCH ci-queue-cancel] 与 context 同口径:登记过的 workflow 排队被顶掉不算 CI 失败(#287)。
+  const ciRuns = dropQueueCancelledRuns(classifyHeadChecks(slug, m.headRefOid).ciRuns, rollupContexts, rules);
   const ci = evaluateCiStatus({ rollup, ciRuns, mergeStateStatus: ciMergeStateIgnoring(m.mergeStateStatus, rollupContexts, rules) });
   if (m.state !== 'OPEN') blockers.push(`PR state=${m.state}(非 OPEN)`);
   if (m.mergeable === 'CONFLICTING') blockers.push('mergeable=CONFLICTING(有冲突)');

@@ -63,6 +63,15 @@
       ".github/workflows/review-pr.yml"
     ]
   },
+  "ciQueueCancelledWorkflows": {
+    "_comment": "排队时被并发组顶掉的 run(completed/cancelled、一个 job 都没起)不算作者 CI 失败,前提是 requiredContexts 在检查汇总里全部 SUCCESS(结果已由别处给出)。只对 paths 里的 workflow 生效;起过 job 的取消、真失败、别的 workflow 照旧拦。pr-policy.yml 用全局并发组 mivo-policy-metadata,结果写在必需状态 mivo-policy(PraiseZhu/Review-PR#287)。",
+    "paths": [
+      ".github/workflows/pr-policy.yml"
+    ],
+    "requiredContexts": [
+      "mivo-policy"
+    ]
+  },
   "reviewOnlyNotices": "auto",
   "sensitiveContent": {
     "allowPaths": [

@@ -1358,37 +1358,79 @@ export function classifyHeadChecks(slug, headSha) {
   if (!r.ok) return { ciRuns: null };
   try {
     // [MIVO-PATCH ci-ignore] 本流程与已退役审查流程的 workflow 不算作者 CI。
-    const ignoredPaths = new Set((loadRules().ciIgnoreWorkflows?.paths ?? []).map(String));
-    const runs = (JSON.parse(r.stdout || '{}').workflow_runs ?? []).filter((w) => !ignoredPaths.has(String(w.path ?? '')));
-    const seen = new Set();
-    const latest = [];
-    for (const w of runs) {
-      if (seen.has(w.name)) continue; // 同名 workflow 只留最新一条(re-run 会有多条)
-      seen.add(w.name);
-      latest.push(w);
-    }
-    const FAIL = new Set(['failure', 'startup_failure', 'timed_out', 'cancelled']);
-    const PENDING = new Set(['queued', 'in_progress', 'requested', 'waiting', 'pending']);
-    const awaiting = latest
-      .filter((w) => w.status === 'action_required' || w.conclusion === 'action_required')
-      .map((w) => ({ id: w.id, name: w.name }));
-    const failed = latest
-      .filter((w) => w.status === 'completed' && FAIL.has(w.conclusion))
-      .map((w) => w.name);
-    const pending = latest
-      .filter((w) => w.status !== 'completed' && PENDING.has(w.status))
-      .map((w) => w.name);
-    return {
-      ciRuns: {
-        failed,
-        pending,
-        awaiting,
-        all: latest.map((w) => ({ name: w.name, status: w.status, conclusion: w.conclusion })),
-      },
-    };
+    const ignoredPaths = (loadRules().ciIgnoreWorkflows?.paths ?? []).map(String);
+    return { ciRuns: toHeadCiRuns(JSON.parse(r.stdout || '{}').workflow_runs ?? [], ignoredPaths) };
   } catch {
     return { ciRuns: null };
   }
+}
+
+/** [MIVO-PATCH ci-queue-cancel] classifyHeadChecks 的分类部分抽成纯函数(口径不变),回放夹具直接用它。 */
+export function toHeadCiRuns(workflowRuns, ignoredPaths = []) {
+  const ignored = new Set((ignoredPaths ?? []).map(String));
+  const runs = (workflowRuns ?? []).filter((w) => !ignored.has(String(w.path ?? '')));
+  const seen = new Set();
+  const latest = [];
+  for (const w of runs) {
+    if (seen.has(w.name)) continue; // 同名 workflow 只留最新一条(re-run 会有多条)
+    seen.add(w.name);
+    latest.push(w);
+  }
+  const FAIL = new Set(['failure', 'startup_failure', 'timed_out', 'cancelled']);
+  const PENDING = new Set(['queued', 'in_progress', 'requested', 'waiting', 'pending']);
+  const awaiting = latest
+    .filter((w) => w.status === 'action_required' || w.conclusion === 'action_required')
+    .map((w) => ({ id: w.id, name: w.name }));
+  const failed = latest
+    .filter((w) => w.status === 'completed' && FAIL.has(w.conclusion))
+    .map((w) => w.name);
+  const pending = latest
+    .filter((w) => w.status !== 'completed' && PENDING.has(w.status))
+    .map((w) => w.name);
+  return {
+    failed,
+    pending,
+    awaiting,
+    // [MIVO-PATCH ci-queue-cancel] 多带 id / path,给 dropQueueCancelledRuns 认「排队被顶掉」的那条 run。
+    all: latest.map((w) => ({ id: w.id ?? null, path: w.path ?? null, name: w.name, status: w.status, conclusion: w.conclusion })),
+  };
+}
+
+/**
+ * [MIVO-PATCH ci-queue-cancel] 纯函数:从 classifyHeadChecks 的 failed 里去掉「排队时被顶掉」的 run(单测 mivo-patches.test.mjs)。
+ * 场景(PraiseZhu/Review-PR#287,2026-12-10 xindong/cindy-mivo-plugin#123/#125/#128):新仓 pr-policy.yml 用全局并发组,
+ * 排队中的 run 会被后来的顶掉(cancelled,一个 job 都没起)。actions/runs 按 workflow 名只留最新一条,于是这条 cancelled
+ * 被算成「CI 失败:PR responsibilities」;它的结果其实由必需状态(mivo-policy)给出,GitHub 页面全绿。
+ * 只在以下全部成立时去掉,其余一律照旧:
+ *   - rules.ciQueueCancelledWorkflows.paths 登记了这个 workflow 的 path(只对登记的 workflow 生效,别的 workflow 的取消照旧拦);
+ *   - 这条最新 run 是 completed/cancelled(failure / timed_out / startup_failure 等真失败照旧拦);
+ *   - 检查汇总读得到,且里面没有一条 check run 来自这条 run(按 detailsUrl 的 run id 认):起过 job 的取消照旧拦;
+ *   - requiredContexts 非空,且每一项在检查汇总里都存在、全部 SUCCESS(结果已由别处给出)。
+ * 同一 workflow 在检查汇总里的 check(例如更早一次 run 的「PR metadata policy」)仍由 classifyRollupContexts 照常判。
+ * 返回新的 ciRuns(多一个 queueCancelled 名单);不满足条件或输入缺失时原样返回。
+ */
+export function dropQueueCancelledRuns(ciRuns, rollupContexts, rules) {
+  const cfg = rules?.ciQueueCancelledWorkflows;
+  const paths = new Set((Array.isArray(cfg?.paths) ? cfg.paths : []).map(String));
+  const required = (Array.isArray(cfg?.requiredContexts) ? cfg.requiredContexts : []).map(String).filter(Boolean);
+  if (!ciRuns || !Array.isArray(ciRuns.failed) || !Array.isArray(ciRuns.all)) return ciRuns;
+  if (!paths.size || !required.length || !Array.isArray(rollupContexts)) return ciRuns;
+  const requiredOk = required.every((name) => {
+    const hits = rollupContexts.filter((c) => c?.name === name && !c?.workflowName);
+    return hits.length > 0 && hits.every((c) => String(c?.conclusion ?? '').toUpperCase() === 'SUCCESS');
+  });
+  if (!requiredOk) return ciRuns;
+  const startedRunIds = new Set(rollupContexts.map((c) => workflowRunId(c)).filter((id) => id != null));
+  const dropped = new Set();
+  for (const w of ciRuns.all) {
+    if (!paths.has(String(w?.path ?? ''))) continue;
+    if (w?.status !== 'completed' || w?.conclusion !== 'cancelled') continue;
+    const id = Number(w?.id);
+    if (!Number.isSafeInteger(id) || id <= 0 || startedRunIds.has(id)) continue;
+    dropped.add(w.name);
+  }
+  if (!dropped.size) return ciRuns;
+  return { ...ciRuns, failed: ciRuns.failed.filter((name) => !dropped.has(name)), queueCancelled: [...dropped] };
 }
 
 /**
