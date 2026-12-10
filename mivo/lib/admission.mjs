@@ -230,6 +230,67 @@ export function toCiWake({ watched = [], observed = {}, seen = {}, busyPrs = new
   return { wake, deferred, next };
 }
 
+// 聚合唤醒用掉之后,按 Actions 运行状态再唤醒(#285)。每 5 分钟最多读 30 个 PR,一个 PR 一次 REST。
+export const CI_RUNS_SWEEP_EVERY_MS = 5 * 60_000;
+export const CI_RUNS_MAX_WATCHED = 30;
+
+/**
+ * head 上 Actions 运行的稳定结论(纯函数),口径与判门的 classifyHeadChecks 一致:忽略 ignoredPaths 里的 workflow,
+ * 同名 workflow 只看最新一条(actions/runs 按创建时间倒序),cancelled / failure / timed_out / startup_failure 算失败。
+ * 返回 {state, sig}:state = 'pass'(全部完成且没有失败) / 'fail' / 'pending'(没跑完或待批准);
+ * sig 记每条最新 run 的 id、第几次运行和结论,重跑同一个 run 也会变。payload 形状不对返回 null(按没读到处理)。
+ */
+export function toActionsRunsState(payload, ignoredPaths = []) {
+  const runs = payload?.workflow_runs;
+  if (!Array.isArray(runs)) return null;
+  const ignored = new Set((ignoredPaths ?? []).map(String));
+  const FAIL = new Set(['failure', 'startup_failure', 'timed_out', 'cancelled']);
+  const seen = new Set();
+  const latest = [];
+  for (const run of runs) {
+    if (ignored.has(String(run?.path ?? ''))) continue;
+    if (seen.has(run?.name)) continue;
+    seen.add(run?.name);
+    latest.push(run);
+  }
+  let state = 'pass';
+  for (const run of latest) {
+    if (FAIL.has(run?.conclusion) && run?.status === 'completed') state = 'fail';
+    else if ((run?.status !== 'completed' || run?.conclusion === 'action_required') && state === 'pass') state = 'pending';
+  }
+  const sig = latest.map((run) => `${run?.name}#${run?.id}.${run?.run_attempt ?? 1}:${run?.status}/${run?.conclusion}`).sort().join('|');
+  return { state, sig };
+}
+
+/**
+ * 聚合唤醒已用掉、判门仍 ci-failed 的 PR,Actions 运行全部转绿时再唤醒一次重判(纯函数)。
+ * 场景(#285):同一 head 上被取消的 run 没起 job、不进检查汇总,聚合 ci 一直是 SUCCESS;作者重跑同一个 run 转绿,
+ * head 和聚合 ci 都不变,toCiWake 不会再唤醒。
+ * watched = [{pr, head}];observed = {pr: toActionsRunsState 的结果},本次没读或没读到的不在里面;
+ * seen = {pr: {head, sig}} 上次为它唤醒时的运行状态。同一 head、同一 sig 只唤醒一次;没转绿只读不唤醒;在审的 PR 先推迟。
+ */
+export function toCiRunsWake({ watched = [], observed = {}, seen = {}, busyPrs = new Set() } = {}) {
+  const next = {};
+  const wake = [];
+  const deferred = [];
+  for (const { pr, head } of watched) {
+    const previous = seen[pr]?.head === head ? seen[pr] : null;
+    const current = observed[pr];
+    if (current?.state !== 'pass' || current.sig === previous?.sig) {
+      if (previous) next[pr] = previous;
+      continue;
+    }
+    if (busyPrs.has(pr)) {
+      deferred.push(pr);
+      if (previous) next[pr] = previous;
+      continue;
+    }
+    wake.push(pr);
+    next[pr] = { head, sig: current.sig };
+  }
+  return { wake, deferred, next };
+}
+
 /**
  * 还没结束的服务器 run 怎么办:排队和执行分开计时。run 是 REST 的 workflow run(runs 列表里的一项或 `actions/runs/<id>`),
  * 只用 run 级字段,不再逐个查 jobs。review-pr.yml 只有一个 job:run 变成 in_progress 就是 job 开始执行,

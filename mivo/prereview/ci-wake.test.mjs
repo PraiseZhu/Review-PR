@@ -24,6 +24,7 @@ function makeWorld({ rows = {}, issues = [], rs = null, watch = undefined, store
   const logs = [];
   const sandbox = {
     toCiWake: admission.toCiWake, join,
+    wakeCiRunsPrs: () => {},
     CONFIG: { targetRepo: 'o/r', stateDir: '/state', repoRoot: '/repo' },
     loadStore: () => { if (storeThrows) throw new Error('reviews.json 损坏'); return { prs: {} }; },
     stateFile: (name) => `/state/mivo/${name}`,

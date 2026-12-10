@@ -27,7 +27,7 @@ import { toKeyStatus, toKeyStatusReason } from '../lib/key-status.mjs';
 import { previousFromResult, splitDiffByFile } from '../lib/scope.mjs';
 import { loadTaskIssueMode, readTaskIssue, toAutoTaskIssue, isAutoTaskIssue, AUTO_LINK_MARKER, hasPrBodyScope, hasPrScopeQuestion, PR_SCOPE_QUESTION_MARKER } from '../lib/task-issue.mjs';
 import { toRetryDecision, toFailureRecord, toDispatchAttempt, toCompletedRunsRecord } from '../lib/retry.mjs';
-import { ADMIT_INTERVAL_MS, MAX_EXEC_MINUTES, MAX_QUEUE_MINUTES, toAdmissionDecision, toFreeSlots, toBusyPrs, canReleaseDeferredGate, toHeldWake, toOutcomeWake, toCiWake, toRunTiming, toDispatchFailure, findDispatchRun, toDispatchAutoResolution, toGateSkip, isGateSkipCandidate, RUNNER_READ_EVERY_MS, toOnlineRunners, toParallelLimit, toDraftMergeReadyPrs } from '../lib/admission.mjs';
+import { ADMIT_INTERVAL_MS, MAX_EXEC_MINUTES, MAX_QUEUE_MINUTES, toAdmissionDecision, toFreeSlots, toBusyPrs, canReleaseDeferredGate, toHeldWake, toOutcomeWake, toCiWake, toActionsRunsState, toCiRunsWake, CI_RUNS_SWEEP_EVERY_MS, CI_RUNS_MAX_WATCHED, toRunTiming, toDispatchFailure, findDispatchRun, toDispatchAutoResolution, toGateSkip, isGateSkipCandidate, RUNNER_READ_EVERY_MS, toOnlineRunners, toParallelLimit, toDraftMergeReadyPrs } from '../lib/admission.mjs';
 import { reconcileOrphanHold } from '../deploy/orphan-hold.mjs';
 import { toFuseRecipients, toFuseNotifyText, sendFuseNotice, toFuseRosterRepos, toFuseForwardNote, isBotLogin, selectRosterEmail, findFeishuUsers } from '../lib/feishu-notify.mjs';
 import { loadOrgRosters } from '../../review-pr/scripts/lib.mjs';
@@ -525,8 +525,55 @@ function wakeCiFailedPrs(openIssues, busy = new Set()) {
       log('wake-ci', { prs: wake });
     }
     writeJson(watchFile, { seen: next });
+    // 聚合唤醒已用掉(本次没唤醒、同一 head 记过 SUCCESS)的,交给按 Actions 运行状态的唤醒(#285)。
+    const consumed = watched.filter((entry) => entry.ci === 'SUCCESS' && !wake.includes(entry.pr)
+      && next[entry.pr]?.head === entry.head && next[entry.pr]?.ci === 'SUCCESS');
+    wakeCiRunsPrs(consumed, busy);
   } catch (error) {
     log('wake-ci-skip', { reason: String(error?.message ?? error).slice(0, 200) });
+  }
+}
+
+// ── 聚合唤醒用掉后,head 上 Actions 运行全部转绿时再唤醒一次(#285) ──────────────────
+// 判门的 CI 结论还看 actions/runs(按 workflow 名)。被取消时一个 job 都没起的 run 不进检查汇总,聚合 ci 照样 SUCCESS,
+// 判门却算失败;作者重跑同一个 run 转绿,head 和聚合 ci 都不变,上面的唤醒已经用掉,PR 就一直停着(#108,2026-12-10)。
+// 这里每 5 分钟最多读 30 个这类 PR 的 actions/runs(一个 PR 一次 REST,按上次读取时间轮转),口径同判门;
+// 全部完成且没有失败、且这组运行状态没唤醒过才标 retry。检查一直红只读不重判,不会派服务器审查。在审的 PR 先推迟。任何意外只记日志。
+function wakeCiRunsPrs(watched, busy = new Set()) {
+  try {
+    const watchFile = stateFile('ci-runs-wake.json');
+    const watch = readJson(watchFile, {}) ?? {};
+    if (watched.length === 0) {
+      if (Object.keys(watch.seen ?? {}).length || Object.keys(watch.checked ?? {}).length) writeJson(watchFile, { ...watch, seen: {}, checked: {} });
+      return;
+    }
+    if (Date.now() - (Date.parse(watch.lastSweepAt) || 0) < CI_RUNS_SWEEP_EVERY_MS) return;
+    const ignoredPaths = readJson(CONFIG.profile?.rulesFile, {})?.ciIgnoreWorkflows?.paths ?? [];
+    const batch = toCodeScanSweepSet({ watched, checked: watch.checked ?? {}, max: CI_RUNS_MAX_WATCHED });
+    const observed = {};
+    const checked = {};
+    for (const entry of batch) {
+      checked[entry.pr] = Date.now();
+      const r = ghRead(['api', `repos/${CONFIG.targetRepo}/actions/runs?head_sha=${entry.head}&per_page=100`], { allowFail: true });
+      if (!r.ok) continue;
+      const state = toActionsRunsState(JSON.parse(r.stdout || '{}'), ignoredPaths);
+      if (state) observed[entry.pr] = state;
+    }
+    const { wake, deferred, next } = toCiRunsWake({ watched, observed, seen: watch.seen ?? {}, busyPrs: busy });
+    if (deferred.length) log('wake-ci-runs-deferred', { prs: deferred });
+    if (wake.length) {
+      const roundStatePath = join(CONFIG.stateDir, roundStateKey(), 'round-state.json');
+      const roundState = readJson(roundStatePath, null);
+      if (roundState?.prs) {
+        for (const pr of wake) if (roundState.prs[pr]) roundState.prs[pr].retry = true;
+        writeJson(roundStatePath, roundState);
+      }
+      log('wake-ci-runs', { prs: wake });
+    }
+    const keptChecked = Object.fromEntries(watched.map((entry) => [entry.pr, checked[entry.pr] ?? watch.checked?.[entry.pr] ?? 0]));
+    writeJson(watchFile, { lastSweepAt: nowIso(), seen: next, checked: keptChecked });
+  } catch (error) {
+    log('wake-ci-runs-skip', { reason: String(error?.message ?? error).slice(0, 200) });
   }
 }
 
