@@ -33,6 +33,7 @@
    "live": {
     "meta": {
      "headRefOid": "19ea2c33049adc9647734ae3e2108b6d6d112542",
+     "reviewDecision": "CHANGES_REQUESTED",
      "labels": []
     },
     "gate": {
@@ -46,6 +47,13 @@
    "gateResult": {
     "retry": false,
     "errors": []
+   },
+   "gateDecision": {
+    "stage": "review",
+    "actions": [],
+    "pendingGates": [
+     "reviewer-threads"
+    ]
    },
    "mergeReadyLabel": "mivo-review:merge-ready",
    "mergeReadyDropped": false
@@ -88,6 +96,7 @@
    "live": {
     "meta": {
      "headRefOid": "855b23b35fec3e4023d8ccff83886217e8c713d6",
+     "reviewDecision": "",
      "labels": [
       "mivo-review:merge-ready"
      ]
@@ -103,6 +112,11 @@
    "gateResult": {
     "retry": false,
     "errors": []
+   },
+   "gateDecision": {
+    "stage": "review",
+    "actions": [],
+    "pendingGates": []
    },
    "mergeReadyLabel": "mivo-review:merge-ready",
    "mergeReadyDropped": false
@@ -145,6 +159,7 @@
    "live": {
     "meta": {
      "headRefOid": "ea3f2f21c089714746e091f922a8361486c92984",
+     "reviewDecision": "",
      "labels": [
       "mivo-review:merge-ready"
      ]
@@ -160,6 +175,11 @@
    "gateResult": {
     "retry": false,
     "errors": []
+   },
+   "gateDecision": {
+    "stage": "review",
+    "actions": [],
+    "pendingGates": []
    },
    "mergeReadyLabel": "mivo-review:merge-ready",
    "mergeReadyDropped": false
@@ -197,6 +217,7 @@
    "live": {
     "meta": {
      "headRefOid": "2fef9664e0639c75d753114621f22ae5f3222302",
+     "reviewDecision": "CHANGES_REQUESTED",
      "labels": []
     },
     "gate": {
@@ -210,6 +231,13 @@
    "gateResult": {
     "retry": false,
     "errors": []
+   },
+   "gateDecision": {
+    "stage": "review",
+    "actions": [],
+    "pendingGates": [
+     "reviewer-threads"
+    ]
    },
    "mergeReadyLabel": "mivo-review:merge-ready",
    "mergeReadyDropped": false
@@ -251,6 +279,7 @@
    "live": {
     "meta": {
      "headRefOid": "ea3f2f21c089714746e091f922a8361486c92984",
+     "reviewDecision": "",
      "labels": [
       "mivo-review:merge-ready"
      ]
@@ -266,6 +295,11 @@
    "gateResult": {
     "retry": false,
     "errors": []
+   },
+   "gateDecision": {
+    "stage": "review",
+    "actions": [],
+    "pendingGates": []
    },
    "mergeReadyLabel": "mivo-review:merge-ready",
    "mergeReadyDropped": false
@@ -303,6 +337,7 @@
    "live": {
     "meta": {
      "headRefOid": "89159d5f8673aa14367f4f54d29ae78189e799a8",
+     "reviewDecision": "CHANGES_REQUESTED",
      "labels": []
     },
     "gate": {
@@ -316,6 +351,13 @@
    "gateResult": {
     "retry": false,
     "errors": []
+   },
+   "gateDecision": {
+    "stage": "review",
+    "actions": [],
+    "pendingGates": [
+     "reviewer-threads"
+    ]
    },
    "mergeReadyLabel": "mivo-review:merge-ready",
    "mergeReadyDropped": false
@@ -357,6 +399,7 @@
    "live": {
     "meta": {
      "headRefOid": "074620db9749089fe8292ac9e8756e0344547d70",
+     "reviewDecision": "",
      "labels": [
       "mivo-review:merge-ready"
      ]
@@ -372,6 +415,11 @@
    "gateResult": {
     "retry": false,
     "errors": []
+   },
+   "gateDecision": {
+    "stage": "review",
+    "actions": [],
+    "pendingGates": []
    },
    "mergeReadyLabel": "mivo-review:merge-ready",
    "mergeReadyDropped": false
@@ -414,6 +462,7 @@
    "live": {
     "meta": {
      "headRefOid": "40e27ce526fa1cbf991ea640db56a6f4681fa794",
+     "reviewDecision": "",
      "labels": [
       "mivo-review:merge-ready"
      ]
@@ -429,6 +478,11 @@
    "gateResult": {
     "retry": false,
     "errors": []
+   },
+   "gateDecision": {
+    "stage": "review",
+    "actions": [],
+    "pendingGates": []
    },
    "mergeReadyLabel": "mivo-review:merge-ready",
    "mergeReadyDropped": false
@@ -472,6 +526,7 @@
    "live": {
     "meta": {
      "headRefOid": "0e9048dd77d3b6c23ea26ba008d889b90008b155",
+     "reviewDecision": "",
      "labels": [
       "mivo-review:merge-ready"
      ]
@@ -487,6 +542,11 @@
    "gateResult": {
     "retry": false,
     "errors": []
+   },
+   "gateDecision": {
+    "stage": "review",
+    "actions": [],
+    "pendingGates": []
    },
    "mergeReadyLabel": "mivo-review:merge-ready",
    "mergeReadyDropped": false
@@ -530,6 +590,7 @@
    "live": {
     "meta": {
      "headRefOid": "525910548b53b65bf7fbdcd55e69a8a63554199c",
+     "reviewDecision": "",
      "labels": [
       "mivo-review:merge-ready"
      ]
@@ -545,6 +606,11 @@
    "gateResult": {
     "retry": false,
     "errors": []
+   },
+   "gateDecision": {
+    "stage": "review",
+    "actions": [],
+    "pendingGates": []
    },
    "mergeReadyLabel": "mivo-review:merge-ready",
    "mergeReadyDropped": false
@@ -587,6 +653,7 @@
    "live": {
     "meta": {
      "headRefOid": "b8c517aadbb43f00eb972590508e26382bdd650c",
+     "reviewDecision": "",
      "labels": [
       "mivo-review:merge-ready"
      ]
@@ -602,6 +669,11 @@
    "gateResult": {
     "retry": false,
     "errors": []
+   },
+   "gateDecision": {
+    "stage": "review",
+    "actions": [],
+    "pendingGates": []
    },
    "mergeReadyLabel": "mivo-review:merge-ready",
    "mergeReadyDropped": false
@@ -643,6 +715,7 @@
    "live": {
     "meta": {
      "headRefOid": "b8c517aadbb43f00eb972590508e26382bdd650c",
+     "reviewDecision": "",
      "labels": [
       "mivo-review:merge-ready"
      ]
@@ -658,6 +731,11 @@
    "gateResult": {
     "retry": false,
     "errors": []
+   },
+   "gateDecision": {
+    "stage": "review",
+    "actions": [],
+    "pendingGates": []
    },
    "mergeReadyLabel": "mivo-review:merge-ready",
    "mergeReadyDropped": false

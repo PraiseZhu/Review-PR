@@ -5,7 +5,7 @@
 //   previous   = 那一轮之前、最近一次给这个 PR 写过结果的轮次(results/pr-<N>.json)+ 那一轮的观察,按 round-state 的写法还原;
 //   record     = 之前最近一次服务器结果(cleanHead = 服务器挂 merge-ready 的 head);
 //   live       = 那一轮的 pr-<N>-live.json,补上派发时刻审查身份最后一条实质 review(gate.reviewerVerdict);
-//   gateResult = dispatch-intent 里落盘的判门结果;mergeReadyDropped = 当天日志里这一轮这个 head 有没有 merge-ready-dropped。
+//   gateResult = dispatch-intent 里落盘的判门结果;gateDecision = 用当时的 context 重跑 decideGate(stage、动作数、挂起门);mergeReadyDropped = 当天日志里这一轮这个 head 有没有 merge-ready-dropped。
 // 不调用任何写 GitHub 或派审的入口:只读 ledger、轮次目录、轮次日志,外加一次只读 `gh api .../reviews`(可用 --reviews-file 换成本地文件)。
 //   node tools/replay-same-head-skip.mjs --repo xindong/cindy-mivo-plugin [--state-root ~/mivo-prereview/state/mivo] \
 //     [--logs-dir ~/Library/Logs/mivo-prereview/mivo] [--since 2026-12-09T07:07:00Z] [--until 2026-12-10T14:44:00Z] [--dump <fixture.json>]
@@ -15,6 +15,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { toSameHeadSkip } from '../mivo/lib/admission.mjs';
+import { decideGate } from '../mivo/lib/gates.mjs';
 
 const readJson = (file, fallback = null) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return fallback; } };
 
@@ -54,17 +55,18 @@ export function toPreviousRow({ candidate, result }) {
 
 /** 夹具只留判定用到的字段(不带链接、评论、其它标签)。 */
 export function toFixtureRow({ at, pr, head, input }) {
-  const { candidate, previous, record, live, gateResult, mergeReadyLabel, mergeReadyDropped } = input;
+  const { candidate, previous, record, live, gateResult, gateDecision, mergeReadyLabel, mergeReadyDropped } = input;
   const d = candidate.selectionDiagnostics ?? {};
   return { at, pr, head, input: {
     candidate: { head: candidate.head, selectionDiagnostics: { reasonCodes: d.reasonCodes, baseline: d.baseline, changedFields: d.changedFields } },
     previous: previous && { fingerprintFields: { head: previous.fingerprintFields?.head }, outcome: previous.outcome, reviewClean: previous.reviewClean,
       ...(previous.approval ? { approval: { status: previous.approval.status, head: previous.approval.head } } : {}), retry: previous.retry, retryAt: previous.retryAt },
     record: { cleanHead: record.cleanHead },
-    live: { meta: { headRefOid: live.meta.headRefOid, labels: live.meta.labels.filter((label) => label === mergeReadyLabel) },
+    live: { meta: { headRefOid: live.meta.headRefOid, reviewDecision: live.meta.reviewDecision, labels: live.meta.labels.filter((label) => label === mergeReadyLabel) },
       gate: { reviewerVerdict: live.gate.reviewerVerdict && { state: live.gate.reviewerVerdict.state, commitId: live.gate.reviewerVerdict.commitId },
         selfFindingsAtHead: live.gate.selfFindingsAtHead } },
-    gateResult, mergeReadyLabel, mergeReadyDropped,
+    gateResult, gateDecision: { stage: gateDecision.stage, actions: gateDecision.actions.map((a) => ({ script: a.script })), pendingGates: gateDecision.pendingGates },
+    mergeReadyLabel, mergeReadyDropped,
   } };
 }
 
@@ -120,9 +122,10 @@ function collect({ repo, stateRoot, logsDir, since, until, reviewsOf }) {
       candidate: { head: candidate.head, selectionDiagnostics: candidate.selectionDiagnostics },
       previous: toPreviousRow({ candidate: prevCandidate, result: prevResult }),
       record,
-      live: { meta: { headRefOid: live?.meta?.headRefOid, labels: live?.meta?.labels ?? [] },
+      live: { meta: { headRefOid: live?.meta?.headRefOid, reviewDecision: live?.meta?.reviewDecision ?? null, labels: live?.meta?.labels ?? [] },
         gate: { reviewerVerdict, selfFindingsAtHead: live?.gate?.selfFindingsAtHead ?? null } },
       gateResult: { retry: intent?.gateResult?.retry === true, errors: intent?.gateResult?.errors ?? [] },
+      gateDecision: (() => { const d = decideGate(live); return { stage: d.stage, actions: d.actions ?? [], pendingGates: d.pendingGates ?? [] }; })(),
       mergeReadyLabel: 'mivo-review:merge-ready',
       mergeReadyDropped,
     } });

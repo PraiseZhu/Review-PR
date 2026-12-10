@@ -61,14 +61,14 @@ const liveFor = ({ labels = ['shared', LABEL], verdict = { state: 'APPROVED', co
 const CLEAN = { outcome: 'review-only', reason: '审查通过,已 Approve', reviewClean: true, retry: false, retryAt: null,
   approval: { status: 'verified', reviewId: '6280757049', reviewer: 'praisebuild[bot]', head: HEAD } };
 
-function runRound({ roundState, snapshot, now, store, live, mergeReadyDropped = false }) {
+function runRound({ roundState, snapshot, now, store, live, mergeReadyDropped = false, decision = null }) {
   const manifest = createCandidateList({ repo: 'o/r', snapshot, mode: 'review-only', state: roundState, now });
   if (!manifest.candidates.length) return { manifest };
   const plan = makeReviewPlan(manifest, contexts(snapshot));
   const task = { ...plan.groups[0].prs[0], resultFile: '/round/results/pr-108.json' };
   const world = makeWorld({ roundState, store, live });
   const gateResult = { outcome: null, reason: '前置门全部通过,送服务器审查', errors: [], warnings: [], gate: { stage: 'review', actions: [] } };
-  const outcome = world.sandbox.api.sameHeadSkipFor({ plan }, task, live, gateResult, { mergeReadyDropped });
+  const outcome = world.sandbox.api.sameHeadSkipFor({ plan }, task, live, gateResult, { mergeReadyDropped, decision: decision ?? { stage: 'review', actions: [] } });
   return { manifest, plan, task, outcome, world };
 }
 
@@ -113,12 +113,13 @@ test('#289 SC3:上次发了修改意见、只是主干前进(BLOCKED→BEHIND,up
   const findings = { outcome: 'findings', reason: '审查发现问题', reviewClean: false, retry: false, retryAt: null };
   const roundState = settledState([pr({ mergeStateStatus: 'BLOCKED', reviewDecision: 'CHANGES_REQUESTED' })], T0, findings);
   const live = liveFor({ labels: ['shared'], verdict: { state: 'CHANGES_REQUESTED', commitId: HEAD } });
-  const moved = runRound({ roundState, snapshot: [pr({ mergeStateStatus: 'BEHIND', reviewDecision: 'CHANGES_REQUESTED' })], now: T0 + 60_000, live });
+  const decision = { stage: 'review', actions: [], pendingGates: ['reviewer-threads'] };
+  const moved = runRound({ roundState, snapshot: [pr({ mergeStateStatus: 'BEHIND', reviewDecision: 'CHANGES_REQUESTED' })], now: T0 + 60_000, live, decision });
   assert.deepEqual(JSON.parse(JSON.stringify(moved.outcome)), { dispatched: false });
   assert.equal(moved.world.logs.find((l) => l.event === 'same-head-skip')?.step, 'findings-base-moved');
   const next = nextRoundState(moved.plan, collectRoundResults(moved.plan, [moved.world.results.get(moved.task.resultFile)]), roundState, T0 + 2 * 60_000);
   assert.equal(next.prs[108].outcome, 'findings', '保留上次的修改意见结论');
-  const commented = runRound({ roundState, snapshot: [pr({ mergeStateStatus: 'BEHIND', reviewDecision: 'CHANGES_REQUESTED', updatedAt: '2026-12-10T13:45:00Z' })], now: T0 + 60_000, live });
+  const commented = runRound({ roundState, snapshot: [pr({ mergeStateStatus: 'BEHIND', reviewDecision: 'CHANGES_REQUESTED', updatedAt: '2026-12-10T13:45:00Z' })], now: T0 + 60_000, live, decision });
   assert.equal(commented.outcome, null, '有新评论或维护者裁决:照旧派(#124/#127 重判)');
   assert.equal(commented.world.logs.length, 0);
 });
@@ -134,10 +135,12 @@ test('#289 SC4:必须照旧派的情况,sameHeadSkipFor 返回 null、不写结�
     '服务器没在这个 head 挂过 merge-ready': { live: liveFor(), store: { cleanHead: OLD } },
     '上次带 retry(入选原因含 retry)': { live: liveFor(), store: { cleanHead: HEAD }, roundState: { ...roundState, prs: { 108: { ...roundState.prs[108], retry: true } } } },
     '上次 error': { live: liveFor(), store: { cleanHead: HEAD }, roundState: { ...roundState, prs: { 108: { ...roundState.prs[108], outcome: 'error', reviewClean: false } } } },
+    '机器人迟发 thread(判门挂起 bot-threads)': { live: liveFor(), store: { cleanHead: HEAD }, decision: { stage: 'review', actions: [], pendingGates: ['bot-threads'] } },
+    '没传判门结论': { live: liveFor(), store: { cleanHead: HEAD }, decision: { stage: 'review' } },
     '批准待补(approval-due)': { live: liveFor(), store: { cleanHead: HEAD }, roundState: { ...roundState, prs: { 108: { ...roundState.prs[108], approval: undefined } } } },
   };
   for (const [name, c] of Object.entries(cases)) {
-    const out = runRound({ roundState: c.roundState ?? roundState, snapshot: behind, now: T0 + 60_000, store: c.store, live: c.live, mergeReadyDropped: c.mergeReadyDropped });
+    const out = runRound({ roundState: c.roundState ?? roundState, snapshot: behind, now: T0 + 60_000, store: c.store, live: c.live, mergeReadyDropped: c.mergeReadyDropped, decision: c.decision });
     assert.equal(out.outcome, null, name);
     assert.equal(out.world.results.size, 0, name);
     assert.equal(out.world.logs.length, 0, name);
@@ -151,7 +154,7 @@ test('#289 SC4:必须照旧派的情况,sameHeadSkipFor 返回 null、不写结�
 });
 
 test('#289:判门送审前先过熔断再判同 head 重派,摘标签的结果传进去', () => {
-  assert.match(source, /return \(await holdForFuse\(ctx, task, live, result\)\) \?\? sameHeadSkipFor\(ctx, task, live, result, \{ mergeReadyDropped \}\)\n\s+\?\? dispatchReview\(ctx, task, \{ tier: decision\.tier, action: 'review' \}/);
+  assert.match(source, /return \(await holdForFuse\(ctx, task, live, result\)\) \?\? sameHeadSkipFor\(ctx, task, live, result, \{ mergeReadyDropped, decision \}\)\n\s+\?\? dispatchReview\(ctx, task, \{ tier: decision\.tier, action: 'review' \}/);
   assert.match(source, /const mergeReadyDropped = !dry && dropStaleMergeReady\(live, task, result, decision\) === true;/);
   // 受保护路径复核(protected-approve)不受影响
   assert.match(source, /if \(next\.dispatch\) return \(await holdForFuse\(ctx, task, live, result\)\) \?\? dispatchReview\(ctx, task, \{ tier: live\.review\?\.tier \?\? 'standard', action: 'protected-approve' \}/);

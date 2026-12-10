@@ -1297,18 +1297,18 @@ async function handleTask(ctx, task) {
     if (!dry) dropStaleMergeReady(live, task, result, { stage: 'format', outcome: 'format', reason: 'PR 正文范围缺失' });
     return finishGate(ctx, task, result, toLiveBlockers(live));
   }
-  return (await holdForFuse(ctx, task, live, result)) ?? sameHeadSkipFor(ctx, task, live, result, { mergeReadyDropped })
+  return (await holdForFuse(ctx, task, live, result)) ?? sameHeadSkipFor(ctx, task, live, result, { mergeReadyDropped, decision })
     ?? dispatchReview(ctx, task, { tier: decision.tier, action: 'review' }, result, toLiveBlockers(live));
 }
 
 // 同一 head 重派什么都做不了时不派(#289,判据见 lib/admission.mjs toSameHeadSkip):记 same-head-skip 事件,结果记 unchanged
 // 并带 sameHeadSkip,收尾时 round-state 这一行保留上次的结论字段,只更新基线和检查时间(review-round.mjs nextRoundState)。
 // 读不到候选、上一行或本机记录时照常派。
-function sameHeadSkipFor(ctx, task, live, result, { mergeReadyDropped = false } = {}) {
+function sameHeadSkipFor(ctx, task, live, result, { mergeReadyDropped = false, decision = null } = {}) {
   const candidate = (ctx.plan.manifest?.candidates ?? []).find((item) => item.number === task.pr);
   if (!candidate || candidate.head !== task.head) return null;
   const previous = readJson(join(CONFIG.stateDir, roundStateKey(), 'round-state.json'), null)?.prs?.[task.pr];
-  const skip = toSameHeadSkip({ candidate, previous, record: loadStore().prs[task.pr] ?? {}, live, gateResult: result,
+  const skip = toSameHeadSkip({ candidate, previous, record: loadStore().prs[task.pr] ?? {}, live, gateResult: result, gateDecision: decision,
     mergeReadyLabel: CONFIG.profile.mergeReadyLabel ?? MERGE_READY_LABEL, mergeReadyDropped });
   if (!skip) return null;
   log('same-head-skip', { pr: task.pr, head: task.head, step: skip.step, changedFields: skip.changedFields, lastOutcome: previous.outcome });

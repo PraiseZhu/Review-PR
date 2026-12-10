@@ -428,7 +428,8 @@ test('#171 mergeable-pending 提前释放,下一轮带 retry 重判,toGateSkip �
 const SH = 'b8c517aadbb43f00eb972590508e26382bdd650c';
 const SH_OLD = '0e9048dd77d3b6c23ea26ba008d889b90008b155';
 const SH_LABEL = 'mivo-review:merge-ready';
-function shInput({ step = 1, candidate = {}, diagnostics = {}, previous = {}, record = {}, live = {}, verdict, labels, gateResult = { errors: [] }, mergeReadyDropped = false } = {}) {
+function shInput({ step = 1, candidate = {}, diagnostics = {}, previous = {}, record = {}, live = {}, verdict, labels, gateResult = { errors: [] }, mergeReadyDropped = false,
+  gateDecision = { stage: 'review', actions: [], ...(step === 2 ? { pendingGates: ['reviewer-threads'] } : {}) }, reviewDecision = step === 2 ? 'CHANGES_REQUESTED' : null } = {}) {
   const base = step === 1
     ? { outcome: 'review-only', reviewClean: true, approval: { status: 'verified', head: SH } }
     : { outcome: 'findings', reviewClean: false };
@@ -436,9 +437,9 @@ function shInput({ step = 1, candidate = {}, diagnostics = {}, previous = {}, re
     candidate: { head: SH, ...candidate, selectionDiagnostics: { reasonCodes: ['fingerprint-changed'], baseline: 'available', changedFields: ['mergeStateStatus'], ...diagnostics } },
     previous: { fingerprintFields: { head: SH }, retry: false, retryAt: null, ...base, ...previous },
     record: { cleanHead: step === 1 ? SH : null, ...record },
-    live: { meta: { headRefOid: SH, labels: labels ?? (step === 1 ? ['shared', SH_LABEL] : ['shared']) },
+    live: { meta: { headRefOid: SH, reviewDecision, labels: labels ?? (step === 1 ? ['shared', SH_LABEL] : ['shared']) },
       gate: { reviewerVerdict: verdict === undefined ? { state: step === 1 ? 'APPROVED' : 'CHANGES_REQUESTED', commitId: SH } : verdict, selfFindingsAtHead: null }, ...live },
-    gateResult, mergeReadyLabel: SH_LABEL, mergeReadyDropped,
+    gateResult, gateDecision, mergeReadyLabel: SH_LABEL, mergeReadyDropped,
   };
 }
 
@@ -484,6 +485,19 @@ test('#289 SC4:必须照旧派的情况一条都不拦', () => {
     '上次不是干净通过': shInput({ previous: { reviewClean: false } }),
     '判门本身有错误': shInput({ gateResult: { errors: ['x'] } }),
     '判门要重试': shInput({ gateResult: { retry: true, errors: [] } }),
+    '读不到判门结论': shInput({ gateDecision: null }),
+    '判门不是送审': shInput({ gateDecision: { stage: 'gate', actions: [] } }),
+    '判门这一轮执行了动作(打回)': shInput({ gateDecision: { stage: 'review', actions: [{ script: 'request-changes' }] } }),
+    '机器人迟发 thread(送审但不放行:bot-threads)': shInput({ diagnostics: { changedFields: ['unresolved', 'updatedAt'] }, gateDecision: { stage: 'review', actions: [], pendingGates: ['bot-threads'] } }),
+    '挂起门 bot-threads(变化字段只有 updatedAt)': shInput({ diagnostics: { changedFields: ['updatedAt'] }, gateDecision: { stage: 'review', actions: [], pendingGates: ['bot-threads'] } }),
+    '作者删了界面证据(ui-evidence)': shInput({ diagnostics: { changedFields: ['updatedAt'] }, gateDecision: { stage: 'review', actions: [], pendingGates: ['ui-evidence'] } }),
+    '交接不完整(handoff)': shInput({ diagnostics: { changedFields: ['updatedAt'] }, gateDecision: { stage: 'review', actions: [], pendingGates: ['handoff'] } }),
+    'PR 改指目标分支(base 变了)': shInput({ diagnostics: { changedFields: ['base', 'updatedAt'] } }),
+    '未解决数变了': shInput({ diagnostics: { changedFields: ['unresolved', 'updatedAt'] } }),
+    'CI 变了': shInput({ diagnostics: { changedFields: ['ci'] } }),
+    '依赖变了': shInput({ diagnostics: { changedFields: ['dependencies'] } }),
+    '主干前进 BEHIND 时别人发了 Request Changes': shInput({ diagnostics: { changedFields: ['reviewDecision', 'updatedAt'] }, reviewDecision: 'CHANGES_REQUESTED' }),
+    '修改意见 + 判门这一轮执行了动作': shInput({ step: 2, gateDecision: { stage: 'review', actions: [{ script: 'notify' }], pendingGates: ['reviewer-threads'] } }),
     '入选含 approval-due': shInput({ diagnostics: { reasonCodes: ['fingerprint-changed', 'approval-due'] } }),
     '入选含 author-notice-due': shInput({ diagnostics: { reasonCodes: ['fingerprint-changed', 'author-notice-due'] } }),
     '入选是 no-baseline': shInput({ diagnostics: { reasonCodes: ['no-baseline'], baseline: 'missing', changedFields: [] } }),
