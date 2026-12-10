@@ -239,11 +239,15 @@ export const CI_RUNS_MAX_WATCHED = 30;
  * 同名 workflow 只看最新一条(actions/runs 按创建时间倒序),cancelled / failure / timed_out / startup_failure 算失败。
  * 返回 {state, sig}:state = 'pass'(全部完成且没有失败) / 'fail' / 'pending'(没跑完或待批准);
  * sig 记每条最新 run 的 id、第几次运行和结论,重跑同一个 run 也会变。payload 形状不对返回 null(按没读到处理)。
+ * queueCancelPaths(ciQueueCancelledWorkflows.paths):这些 workflow 的 cancelled 不算失败,只用来唤醒重判,放不放行由判门定(#287)。
  */
-export function toActionsRunsState(payload, ignoredPaths = []) {
+export function toActionsRunsState(payload, ignoredPaths = [], queueCancelPaths = []) {
   const runs = payload?.workflow_runs;
   if (!Array.isArray(runs)) return null;
   const ignored = new Set((ignoredPaths ?? []).map(String));
+  // #287:ciQueueCancelledWorkflows.paths 里的 workflow 排队被顶掉(cancelled)时,这里只当「可能已通过」去唤醒判门;
+  // 判门(dropQueueCancelledRuns)再按检查汇总核对一个 job 没起、必需状态已成功,不满足仍判 ci-failed。
+  const queueCancel = new Set((queueCancelPaths ?? []).map(String));
   const FAIL = new Set(['failure', 'startup_failure', 'timed_out', 'cancelled']);
   const seen = new Set();
   const latest = [];
@@ -255,6 +259,7 @@ export function toActionsRunsState(payload, ignoredPaths = []) {
   }
   let state = 'pass';
   for (const run of latest) {
+    if (run?.status === 'completed' && run?.conclusion === 'cancelled' && queueCancel.has(String(run?.path ?? ''))) continue;
     if (FAIL.has(run?.conclusion) && run?.status === 'completed') state = 'fail';
     else if ((run?.status !== 'completed' || run?.conclusion === 'action_required') && state === 'pass') state = 'pending';
   }

@@ -548,7 +548,9 @@ function wakeCiRunsPrs(watched, busy = new Set()) {
       return;
     }
     if (Date.now() - (Date.parse(watch.lastSweepAt) || 0) < CI_RUNS_SWEEP_EVERY_MS) return;
-    const ignoredPaths = readJson(CONFIG.profile?.rulesFile, {})?.ciIgnoreWorkflows?.paths ?? [];
+    const rules = readJson(CONFIG.profile?.rulesFile, {}) ?? {};
+    const ignoredPaths = rules.ciIgnoreWorkflows?.paths ?? [];
+    const queueCancelPaths = rules.ciQueueCancelledWorkflows?.paths ?? [];
     const batch = toCodeScanSweepSet({ watched, checked: watch.checked ?? {}, max: CI_RUNS_MAX_WATCHED });
     const observed = {};
     const checked = {};
@@ -556,7 +558,7 @@ function wakeCiRunsPrs(watched, busy = new Set()) {
       checked[entry.pr] = Date.now();
       const r = ghRead(['api', `repos/${CONFIG.targetRepo}/actions/runs?head_sha=${entry.head}&per_page=100`], { allowFail: true });
       if (!r.ok) continue;
-      const state = toActionsRunsState(JSON.parse(r.stdout || '{}'), ignoredPaths);
+      const state = toActionsRunsState(JSON.parse(r.stdout || '{}'), ignoredPaths, queueCancelPaths);
       if (state) observed[entry.pr] = state;
     }
     const { wake, deferred, next } = toCiRunsWake({ watched, observed, seen: watch.seen ?? {}, busyPrs: busy });

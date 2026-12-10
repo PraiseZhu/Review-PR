@@ -98,6 +98,7 @@ const PR_RULES_FIELDS = [
   ['signoffGate.rules.paths', 'glob'], ['signoffGate.rules.excludePaths', 'glob'], ['signoffGate.coldUpdate.paths', 'glob'],
   ['signoffGate.pluginBase.paths', 'glob'], ['signoffGate.pluginBase.excludePaths', 'glob'],
   ['ciIgnoreWorkflows.paths', 'exact'],
+  ['ciQueueCancelledWorkflows.paths', 'exact'],
 ];
 // 审查机代码里写死的 Mivo 仓内文件(改名或搬走就有功能失效),来源写在 why。
 export function requiredFiles(paths) {
