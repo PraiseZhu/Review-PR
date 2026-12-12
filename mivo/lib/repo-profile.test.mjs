@@ -14,7 +14,7 @@ import { readProductRules } from './product-rules.mjs';
 import { countDiffLines, loadDisplayLabelConfig, profileFormatSections, syncDisplayLabels, ensureDisplayLabelsExist } from '../../review-pr/scripts/lib.mjs';
 
 const BASE = '400afd683702213d2fd1f9a872b7799a88b5fbab';
-const BASE_MATRIX_DIGEST = '9ecf1e4463475bc11974af08c83a84303b40d93938ea64afc2d421d67ada22fa';
+const BASE_MATRIX_DIGEST = '4c3322a5743eb222f1ea2a9148ab51247091a1f9970953eda9c872995f3e35d9';
 const NEW = 'xindong/cindy-mivo-plugin';
 const HEAD = 'a'.repeat(40);
 const SECTIONS = ['改动与效果', '验证', '风险与回滚'];
@@ -29,6 +29,8 @@ function manifestOptions() {
 const normalizeChangedRules = (value) => String(value)
   .replace(/\*\*严重度\*\*[\s\S]*?(?=\n## 写明的产品意图不算缺陷)/, '**严重度**:<severity-source>')
   .replace('  - `evidence`:1–8 项 `{path, line}`,写 PR head 上真实存在的仓内相对路径和行号;证据不全服务器照常阻断,并进入待核实状态,不能当成 P3 或 pass。', '  - `evidence`:1–8 项 `{path, line}`,写 PR head 上真实存在的仓内相对路径和行号;证据不全服务器照常阻断,但会记入警告。')
+  .replace('  - `evidence`:1–8 项 `{path, line}`,写 PR head 上真实存在的仓内相对路径和行号;证据不全服务器照常阻断并记录 warning。独立核对员无法补齐证据时才返回 `insufficient-evidence`,进入待核实且不能当成 P3 或 pass。', '  - `evidence`:1–8 项 `{path, line}`,写 PR head 上真实存在的仓内相对路径和行号;证据不全服务器照常阻断,但会记入警告。')
+  .replace('  - `made-reachable` 是本 PR 的阻断问题,核对员不得把它改判为 `pre-existing` 或 `out-of-scope`。\n', '')
   .replace('  - `deferredTo` 只能是上面「转 issue 跟进的问题」里核验通过的 issue 号,且只用于 P1/P2;其他情况一律 null。不要用作者 resolve、工具多数票、finding 数量、缺测试或 verifier 没有反驳来证明 finding 为真。\n  - 核对员返回的规范化状态只有 `confirmed`、`rejected`、`pre-existing`、`out-of-scope`、`insufficient-evidence`;后两类必须有证据和依据,`insufficient-evidence` 继续阻断并在报告中写待核实,绝不能当成 P3 或 pass。', '  - `deferredTo` 只能是上面「转 issue 跟进的问题」里核验通过的 issue 号,且只用于 P1/P2;其他情况一律 null。')
   .replace(/\n可判定案例\(正例 \/ 反例\):[\s\S]*?(?=\nP2 必修的三类)/, '');
 const normalizeTemplate = (value) => Array.isArray(value) ? value.map(normalizeTemplate)

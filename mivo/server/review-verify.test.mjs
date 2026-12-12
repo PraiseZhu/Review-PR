@@ -9,7 +9,7 @@ import { join, delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { loadFeatures, selectForVerification, pickVerifierModel, runVerification, applyVerification, buildVerifyPrompt, agentInstructionFiles, VERIFY_SCHEMA, DEFAULT_FEATURES } from '../lib/verify.mjs';
+import { loadFeatures, selectForVerification, pickVerifierModel, runVerification, applyVerification, restoreVerifierBuckets, buildVerifyPrompt, agentInstructionFiles, VERIFY_SCHEMA, DEFAULT_FEATURES } from '../lib/verify.mjs';
 import { finalizeReport, VERIFIER_REFUTED_SECTION, VERIFIER_DOWNGRADED_SECTION } from '../lib/report.mjs';
 import { buildSpecManifest, specDigestOf, loadReviewSpec } from '../lib/prompt.mjs';
 import { SKILL_ROOT } from '../lib/common.mjs';
@@ -73,6 +73,7 @@ test('选择与模型:只核 P1/P2(P0 永不核),P1 优先;超出上限的不核
   assert.match(prompt, /尝试驳倒/);
   assert.match(prompt, /verdict=refuted/);
   assert.match(prompt, /verdict=downgraded/);
+  assert.match(prompt, /made-reachable/);
   assert.doesNotMatch(prompt, /## Findings|主审报告内容/);
 });
 
@@ -176,6 +177,34 @@ test('全是证据不足时:所有 finding 继续阻断,待核实分桶不丢', 
     status: 'insufficient-evidence', applied: null, evidence: [], note: '缺少可复现输入' }] } });
   assert.deepEqual(applied.findings, findings);
   assert.deepEqual(applied.insufficientEvidence.map((item) => item.uid), ['ua']);
+});
+
+test('沿用上一轮结果时:恢复三个 verifier 分桶,不因 reuse 丢失报告状态', () => {
+  const buckets = restoreVerifierBuckets({
+    verifierPreexisting: [{ uid: 'pre' }],
+    verifierOutOfScope: [{ uid: 'scope' }],
+    verifierInsufficientEvidence: [{ uid: 'unknown' }],
+  });
+  assert.deepEqual(buckets, {
+    preExisting: [{ uid: 'pre' }],
+    outOfScope: [{ uid: 'scope' }],
+    insufficientEvidence: [{ uid: 'unknown' }],
+  });
+  assert.deepEqual(restoreVerifierBuckets({}), { preExisting: [], outOfScope: [], insufficientEvidence: [] });
+});
+
+test('made-reachable 不得被核对员改判为既有或范围外', async () => {
+  const finding = { severity: 'P1', key: 'reachable', uid: 'reachable', origin: 'made-reachable' };
+  const answers = [
+    { status: 'pre-existing', evidence: [{ path: 'src/a.ts', line: 1 }], note: '旧代码' },
+    { status: 'out-of-scope', evidence: [{ path: 'src/a.ts', line: 1 }], note: '范围外' },
+  ];
+  for (const answer of answers) {
+    const result = await runVerification({ findings: [finding], config: CFG, ...same, remainingMs: () => 90 * MIN,
+      checkEvidence: () => ({ complete: true }), runOne: async () => ok(answer, 1) });
+    assert.equal(result.items[0].applied, null);
+    assert.match(result.items[0].rejected, /made-reachable/);
+  }
 });
 
 test('报告:核对员推翻/降级各单列一节(公开标题与证据/理由);#248 SC2 全部卡点被推翻/降级时照常写不阻断,不再请人工看一眼', () => {

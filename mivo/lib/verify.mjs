@@ -66,6 +66,16 @@ export function selectForVerification(findings, { maxFindings }) {
   return { selected: list.slice(0, maxFindings), overflow: list.slice(maxFindings) };
 }
 
+/** 沿用上一轮结果时恢复公开的核对员分桶,避免只沿用 findings 而丢掉报告状态。 */
+export function restoreVerifierBuckets(mivo = {}) {
+  const list = (key) => Array.isArray(mivo?.[key]) ? mivo[key] : [];
+  return {
+    preExisting: list('verifierPreexisting'),
+    outOfScope: list('verifierOutOfScope'),
+    insufficientEvidence: list('verifierInsufficientEvidence'),
+  };
+}
+
 /** 核对员模型:配置的模型和主审实际用的不同就用它;相同就换主模型配置;还相同就不核对(同一个模型自己审自己没有独立性)。 */
 export function pickVerifierModel({ configured, answeredBy, primary }) {
   if (configured.model !== answeredBy) return { model: configured.model, effort: configured.effort };
@@ -213,7 +223,8 @@ export async function runVerification({ findings, config, answeredBy, primary, r
           else if (checkEvidence && !checkEvidence(evidence).complete) rejected = '推翻的证据在 head 上找不到';
           else applied = 'refuted';
         } else if (status === 'out-of-scope') {
-          if (!note) rejected = '降级没有写理由';
+          if (finding.origin === 'made-reachable') rejected = 'made-reachable 不得判为范围外';
+          else if (!note) rejected = '降级没有写理由';
           else if (verifiedSeverity === 'invalid') rejected = '核对等级不合法';
           else if (answer.verdict === 'downgraded' && verifiedSeverity !== 'P3') rejected = '未明确降至 P3,保留阻断';
           else if (answer.verdict !== 'downgraded' && !evidence.length) rejected = '范围外没有给出证据';
@@ -221,7 +232,8 @@ export async function runVerification({ findings, config, answeredBy, primary, r
           else if (finding.severity === 'P0') rejected = 'P0 不得判为范围外';
           else applied = answer.verdict === 'downgraded' ? 'downgraded' : 'out-of-scope';
         } else if (status === 'pre-existing') {
-          if (finding.severity === 'P0') rejected = 'P0 不得判为既有问题';
+          if (finding.origin === 'made-reachable') rejected = 'made-reachable 不得判为既有问题';
+          else if (finding.severity === 'P0') rejected = 'P0 不得判为既有问题';
           else if (!note) rejected = '既有问题没有写依据';
           else if (!evidence.length) rejected = '既有问题没有给出证据';
           else if (checkEvidence && !checkEvidence(evidence).complete) rejected = '既有问题证据在 head 上找不到';
