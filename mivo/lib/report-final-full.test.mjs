@@ -31,3 +31,17 @@ test('收口待补的报告:Overall 写 pending,不能是 pass;写明剩余预�
   assert.match(text, /head `a{12}`/);
   for (const section of ['## Findings', '## Rule coverage', '## Verification', '## Overall']) assert.ok(text.includes(section), section);
 });
+
+test('核对员规范化结果:既有/范围外单列,证据不足继续阻断并单列', () => {
+  const report = finalizeReport({ ...base, report: body,
+    findings: [{ severity: 'P1', path: 'src/c.ts', line: 3, title: '待核实', body: '[P1] 待核实' }],
+    verifierPreexisting: [{ severity: 'P1', path: 'src/a.ts', line: 1, title: '既有', note: 'base 上已存在', evidence: [{ path: 'src/a.ts', line: 1 }] }],
+    verifierOutOfScope: [{ severity: 'P2', path: 'src/b.ts', line: null, title: '范围外', note: '任务正文明确不包含', evidence: [{ path: 'src/b.ts', line: 2 }] }],
+    verifierInsufficientEvidence: [{ severity: 'P1', path: 'src/c.ts', line: 3, title: '待核实', note: '缺少可复现输入' }],
+    scope: { mode: 'full', reason: '首次' } });
+  assert.match(report, /changes-requested —— 1 条 P0\/P1\/P2/);
+  assert.match(report, /核对员判定为既有问题（不阻断本 PR）/);
+  assert.match(report, /核对员判定为范围外（不阻断本 PR）/);
+  assert.match(report, /核对员待核实（继续阻断本 PR）/);
+  assert.match(report, /另有 2 条 P1\/P2 被核对员判定为既有问题或范围外，不阻断。/);
+});

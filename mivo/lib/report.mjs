@@ -18,6 +18,9 @@ export const RULED_KEPT_SECTION = '## 维护者已裁定不改、审查机本轮
 export const ADJUDICATED_SECTION = '## 已采信的盯梢裁决（服务器已核验，不阻断本 PR）';
 export const VERIFIER_REFUTED_SECTION = '## 核对员认为不成立（不阻断本 PR）';
 export const VERIFIER_DOWNGRADED_SECTION = '## 核对员降级（不阻断本 PR）';
+export const VERIFIER_PREEXISTING_SECTION = '## 核对员判定为既有问题（不阻断本 PR）';
+export const VERIFIER_OUT_OF_SCOPE_SECTION = '## 核对员判定为范围外（不阻断本 PR）';
+export const VERIFIER_INSUFFICIENT_SECTION = '## 核对员待核实（继续阻断本 PR）';
 // 打回且有阻断的 P1/P2 时附在结论行后:告诉作者本 PR 修不了的 P1/P2 可以怎么转 issue 跟进。
 export const DEFER_HINT = '本 PR 修不了、要留到后续 PR 修的 P1/P2，可以转 issue 跟进：开 issue 写明来自本 PR；在 PR 说明加「转 issue 跟进的审查问题」一节登记，每条一行 `- #<issue 号> <简述>`；再回复并 resolve 对应讨论。审查机重审时不再因它打回。P0 不能这样处理。';
 const SEVERITY_RE = /^\s*\[(P[012])\]/;
@@ -396,6 +399,23 @@ export function renderVerifierDowngradedSection(list = []) {
   return [VERIFIER_DOWNGRADED_SECTION, '', ...list.map((f) => `- \`${whereOf(f)}\` · [${f.severity ?? 'P1'}] ${titleOf(f)} · 降级理由：${oneLine(f.note)}`), ''];
 }
 
+/** 核对员判定为既有问题或范围外的 finding:移出阻断但保留可复核依据。 */
+export function renderVerifierPreexistingSection(list = []) {
+  if (!list.length) return [];
+  return [VERIFIER_PREEXISTING_SECTION, '', ...list.map((f) => `- \`${whereOf(f)}\` · [${f.severity ?? 'P1'}] ${titleOf(f)} · 依据：${oneLine(f.note)}${f.evidence?.length ? ` · 证据：${locations(f.evidence)}` : ''}`), ''];
+}
+
+export function renderVerifierOutOfScopeSection(list = []) {
+  if (!list.length) return [];
+  return [VERIFIER_OUT_OF_SCOPE_SECTION, '', ...list.map((f) => `- \`${whereOf(f)}\` · [${f.severity ?? 'P1'}] ${titleOf(f)} · 依据：${oneLine(f.note)}${f.evidence?.length ? ` · 证据：${locations(f.evidence)}` : ''}`), ''];
+}
+
+/** 证据不足不能放行，单独列出并保持 finding 在阻断清单。 */
+export function renderVerifierInsufficientEvidenceSection(list = []) {
+  if (!list.length) return [];
+  return [VERIFIER_INSUFFICIENT_SECTION, '', ...list.map((f) => `- \`${whereOf(f)}\` · [${f.severity ?? 'P1'}] ${titleOf(f)} · 待核实：${oneLine(f.note || '核对员无法取得足够证据')}`), ''];
+}
+
 /**
  * 最终报告:固定头部 + 模型正文;结论行按问题数量重写,保证与实际发布的 thread 一致。
  * 有转 issue 跟进的问题或未采用的登记时,在 Rule coverage 前插一节单列;打回且阻断问题里有 P1/P2 时,结论行后附转 issue 的做法。
@@ -474,12 +494,13 @@ export function pendingFinalFullReport({ pr, url, head, base, diffHash, tier, sc
   ].join('\n');
 }
 
-export function finalizeReport({ report, findings, deferred = [], deferralsRejected = [], preexisting = [], late = [], beyondTask = [], ruledKept = [], adjudicatedKept = [], convergenceLines = [], verifierRefuted = [], verifierDowngraded = [], verifierUnavailable = null,
+export function finalizeReport({ report, findings, deferred = [], deferralsRejected = [], preexisting = [], late = [], beyondTask = [], ruledKept = [], adjudicatedKept = [], convergenceLines = [], verifierRefuted = [], verifierDowngraded = [], verifierPreexisting = [], verifierOutOfScope = [], verifierInsufficientEvidence = [], verifierUnavailable = null,
   pr, url, head, base, diffHash, tier, scope, skillSha = '', specDigest = '', finalFull = null, finalFullKind = null, handoff = null }) {
   const summary = toDeferredSummary(deferred);
   const overruled = verifierRefuted.length + verifierDowngraded.length;
+  const reclassified = verifierPreexisting.length + verifierOutOfScope.length;
   let conclusion = findings.length === 0
-    ? (summary ? `pass —— 没有阻断的 P0/P1/P2；${summary.text}，不阻断本 PR。` : (preexisting.length || late.length || beyondTask.length || overruled || adjudicatedKept.length ? 'pass —— 没有阻断的 P0/P1/P2。' : 'pass —— 没有 P0/P1/P2。'))
+    ? (summary ? `pass —— 没有阻断的 P0/P1/P2；${summary.text}，不阻断本 PR。` : (preexisting.length || late.length || beyondTask.length || overruled || reclassified || adjudicatedKept.length ? 'pass —— 没有阻断的 P0/P1/P2。' : 'pass —— 没有 P0/P1/P2。'))
     : `changes-requested —— ${findings.length} 条 P0/P1/P2，已在对应位置开 review thread。`;
   if (findings.length && summary) conclusion += `另有 ${summary.text}，不阻断。`;
   if (!findings.length && preexisting.length) conclusion += `另有 ${preexisting.length} 条 PR 之前就存在的 P1/P2，不阻断本 PR。`;
@@ -488,6 +509,7 @@ export function finalizeReport({ report, findings, deferred = [], deferralsRejec
   if (adjudicatedKept.length) conclusion += `另有 ${adjudicatedKept.length} 条 P1/P2 经盯梢裁决席判定不成立或够不上必修，服务器已核验采信，不阻断。`;
   // 核对员推翻/降级的 P1/P2 不阻断;全部卡点都被推翻/降级时也照常放行(PraiseZhu/Review-PR#248),两节明细照常列出。
   if (overruled) conclusion += `另有 ${overruled} 条 P1/P2 被核对员推翻/降级，不阻断。`;
+  if (reclassified) conclusion += `另有 ${reclassified} 条 P1/P2 被核对员判定为既有问题或范围外，不阻断。`;
   let lines = replaceFindingsSection(String(report).trim().split('\n'), findings);
   if (handoff?.review?.status === 'parsed') lines = applyHandoffSection(lines, renderHandoffCoverageSection(handoff));
   const overallIndex = lines.findIndex((line) => /^## Overall\s*$/.test(line));
@@ -509,7 +531,9 @@ export function finalizeReport({ report, findings, deferred = [], deferralsRejec
   }
   // 单列的几节在 Rule coverage 前一次性插入,已转 issue 的在最前。
   const extraLines = [...renderDeferredSection({ deferred, rejected: deferralsRejected }), ...renderPreexistingSection(preexisting), ...renderLateSection(late), ...renderBeyondTaskSection(beyondTask),
-    ...renderRuledKeptSection(ruledKept), ...renderAdjudicatedSection(adjudicatedKept), ...renderVerifierRefutedSection(verifierRefuted), ...renderVerifierDowngradedSection(verifierDowngraded), ...renderVerifierUnavailableSection(verifierUnavailable ?? {}), ...convergenceLines];
+    ...renderRuledKeptSection(ruledKept), ...renderAdjudicatedSection(adjudicatedKept), ...renderVerifierRefutedSection(verifierRefuted), ...renderVerifierDowngradedSection(verifierDowngraded),
+    ...renderVerifierPreexistingSection(verifierPreexisting), ...renderVerifierOutOfScopeSection(verifierOutOfScope), ...renderVerifierInsufficientEvidenceSection(verifierInsufficientEvidence),
+    ...renderVerifierUnavailableSection(verifierUnavailable ?? {}), ...convergenceLines];
   if (extraLines.length) {
     const coverageIndex = lines.findIndex((line) => /^## Rule coverage\s*$/.test(line));
     if (coverageIndex >= 0) lines.splice(coverageIndex, 0, ...(lines[coverageIndex - 1]?.trim() ? [''] : []), ...extraLines);

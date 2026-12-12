@@ -2,7 +2,8 @@
 // 三档开关(config/review-features.json 的 verify.mode):
 //   off     不核对;
 //   shadow  只把核对结果记到 result.json 的 mivo.verification,不改任何评论、报告、结论、check;
-//   enforce 核对员推翻(refuted,带证据)或降为 P3(downgraded,带理由)的条目不再阻断,公开写进报告;其余一律照原样阻断(默认)。
+//   enforce 核对员判定为 rejected / pre-existing / out-of-scope 的条目不再阻断,公开写进报告;
+//   confirmed 与 insufficient-evidence 一律保留阻断(默认)。旧 verdict(refuted/downgraded/unknown) 仍兼容。
 // 只核 P1/P2:P0 永远不核、永远阻断。P1 优先于 P2。核对员超时、出错、预算不够没核到、输出不合法,该条都照常阻断。
 // 开关文件只在 server/review.mjs 的 codex 阶段读,不进任务书、不进 specDigest。纯函数,模型调用由调用方注入。
 import { readFileSync } from 'node:fs';
@@ -45,8 +46,10 @@ export const VERIFY_SCHEMA = {
   additionalProperties: false,
   required: ['verdict', 'evidence', 'note', 'severity'],
   properties: {
-    verdict: { type: 'string', enum: ['confirmed', 'refuted', 'downgraded', 'unknown'],
-      description: 'confirmed=论断成立;refuted=找到了驳倒它的事实(必须在 evidence 里给出);downgraded=问题成立但按统一分级实际只是 P3(必须在 note 里写理由,severity 写 P3);unknown=核对不了' },
+    verdict: { type: 'string', enum: ['confirmed', 'refuted', 'downgraded', 'unknown', 'rejected', 'pre-existing', 'out-of-scope', 'insufficient-evidence'],
+      description: '兼容字段:confirmed=论断成立;rejected/refuted=找到了驳倒它的事实;pre-existing=PR 之前已存在;out-of-scope/downgraded=不属于本 PR 必须处理的范围;insufficient-evidence/unknown=证据不足,仍阻断' },
+    status: { type: 'string', enum: ['confirmed', 'rejected', 'pre-existing', 'out-of-scope', 'insufficient-evidence'],
+      description: '规范化核对结果。新答卷优先填写 status；旧答卷可只填写 verdict。' },
     evidence: { type: 'array', description: '你核对到的事实所在位置,最多 8 项;refuted 时至少 1 项,必须是 head 上真实存在的文件和行号',
       items: { type: 'object', additionalProperties: false, required: ['path', 'line'], properties: { path: { type: 'string' }, line: { type: ['integer', 'null'] } } } },
     note: { type: 'string', description: '一两句话说明依据(refuted)或降级理由(downgraded),不超过 600 字' },
@@ -141,10 +144,12 @@ export function buildVerifyPrompt({ finding, meta = {}, workdir, rulesBaseDir = 
     '',
     '判定:',
     '- 自己在 head 上读代码、调用方和测试,找能驳倒论断的事实。论断有「同类位置」时覆盖全部位置:全部位置都不成立才能写 refuted 或 downgraded,只要有一个位置成立就写 confirmed。',
-    '  - 找到了确凿的事实 → `verdict=refuted`,`severity=null`,`evidence` 写这些事实所在的文件和行号(至少 1 项,必须真实存在),`note` 写依据。',
+    '  - 找到了确凿的事实 → `status=rejected`,`verdict=refuted`,`severity=null`,`evidence` 写这些事实所在的文件和行号(至少 1 项,必须真实存在),`note` 写依据。',
+    '  - 发现问题在 PR 之前已存在 → `status=pre-existing`,写证据和依据;P0 不得改成 pre-existing。',
+    '  - 发现问题不属于本 PR 的任务范围 → `status=out-of-scope`,写证据和依据;不要把“只是建议”当成范围外。',
     '  - 真实缺陷仍达 P1/P2 → `verdict=confirmed`,`severity` 写核定等级。P1 改判为 P2 时写 `confirmed, severity=P2`,note 必须给改级理由;仍阻断。',
-    '  - 实际只是 P3 → `verdict=downgraded`,`severity=P3`,`note` 必填;才允许移出阻断。核对不了 → `unknown`,`severity=null`,保留主审原判。拿不准就不要写 refuted 或 downgraded。',
-    '- 同类实例必须全部低于报告门槛才可降 P3;任一实例成立则保留阻断。没有证据的推翻、没有理由或不标明 P3 的降级会被服务器当作无效,该条照常阻断。',
+    '  - 证据不足或无法核对 → `status=insufficient-evidence`,`verdict=unknown`,`severity=null`,保留主审原判并在报告中列为待核实;不得当成 P3 或 pass。',
+    '  - 旧答卷也可用 `verdict=downgraded`,`severity=P3` 表示 out-of-scope。没有证据的 rejected/pre-existing/out-of-scope、没有理由的 out-of-scope，或同类实例未全部满足条件，均无效并照常阻断。',
     '',
     SEVERITY,
     '',
@@ -186,7 +191,9 @@ export async function runVerification({ findings, config, answeredBy, primary, r
       if (infra) down = `核对员模型 ${model.model} ${infra},本轮不再核对`;
       const answer = outcome?.answer;
       const base = { key: keyOf(finding), uid: uidOf(finding), severity: finding.severity, model: model.model, durationMs };
-      if (!outcome?.ok || !['confirmed', 'refuted', 'downgraded', 'unknown'].includes(answer?.verdict)) {
+      const rawStatus = answer?.status ?? answer?.verdict;
+      const status = { refuted: 'rejected', downgraded: 'out-of-scope', unknown: 'insufficient-evidence' }[rawStatus] ?? rawStatus;
+      if (!outcome?.ok || !['confirmed', 'rejected', 'pre-existing', 'out-of-scope', 'insufficient-evidence'].includes(status)) {
         result.items.push({ ...base, ok: false, applied: null, error: clip(outcome?.ok ? '核对答卷不合格' : outcome?.error || '核对失败', 300) });
         continue;
       }
@@ -199,17 +206,27 @@ export async function runVerification({ findings, config, answeredBy, primary, r
         : (rawSeverity === null || rawSeverity === 'P1' || rawSeverity === 'P2' || rawSeverity === 'P3') ? rawSeverity : 'invalid';
       let applied = null;
       let rejected = null;
+      const verdict = answer.verdict ?? ({ rejected: 'refuted', 'out-of-scope': 'downgraded', 'insufficient-evidence': 'unknown' }[status] ?? status);
       if (config.mode === 'enforce') {
-        if (answer.verdict === 'refuted') {
+        if (status === 'rejected') {
           if (!evidence.length) rejected = '推翻没有给出证据';
           else if (checkEvidence && !checkEvidence(evidence).complete) rejected = '推翻的证据在 head 上找不到';
           else applied = 'refuted';
-        } else if (answer.verdict === 'downgraded') {
+        } else if (status === 'out-of-scope') {
           if (!note) rejected = '降级没有写理由';
           else if (verifiedSeverity === 'invalid') rejected = '核对等级不合法';
-          else if (verifiedSeverity !== 'P3') rejected = '未明确降至 P3,保留阻断';
-          else applied = 'downgraded';
-        } else if (answer.verdict === 'confirmed') {
+          else if (answer.verdict === 'downgraded' && verifiedSeverity !== 'P3') rejected = '未明确降至 P3,保留阻断';
+          else if (answer.verdict !== 'downgraded' && !evidence.length) rejected = '范围外没有给出证据';
+          else if (checkEvidence && evidence.length && !checkEvidence(evidence).complete) rejected = '范围外证据在 head 上找不到';
+          else if (finding.severity === 'P0') rejected = 'P0 不得判为范围外';
+          else applied = answer.verdict === 'downgraded' ? 'downgraded' : 'out-of-scope';
+        } else if (status === 'pre-existing') {
+          if (finding.severity === 'P0') rejected = 'P0 不得判为既有问题';
+          else if (!note) rejected = '既有问题没有写依据';
+          else if (!evidence.length) rejected = '既有问题没有给出证据';
+          else if (checkEvidence && !checkEvidence(evidence).complete) rejected = '既有问题证据在 head 上找不到';
+          else applied = 'pre-existing';
+        } else if (status === 'confirmed') {
           if (finding.severity === 'P1' && verifiedSeverity === 'P2') {
             if (!note) rejected = 'P1 改判 P2 没有写理由';
             else applied = 'reclassified';
@@ -218,7 +235,7 @@ export async function runVerification({ findings, config, answeredBy, primary, r
           }
         }
       }
-      result.items.push({ ...base, ok: true, verdict: answer.verdict, evidence, note, verifiedSeverity: verifiedSeverity === 'invalid' ? null : (verifiedSeverity ?? null), applied, ...(rejected ? { rejected } : {}), usage: outcome.usage ?? null });
+      result.items.push({ ...base, ok: true, status, verdict, evidence, note, verifiedSeverity: verifiedSeverity === 'invalid' ? null : (verifiedSeverity ?? null), applied, ...(rejected ? { rejected } : {}), usage: outcome.usage ?? null });
     }
   }
   if (down) result.unavailable = down;
@@ -227,31 +244,43 @@ export async function runVerification({ findings, config, answeredBy, primary, r
 }
 
 /**
- * 把 enforce 的核对结果用到阻断问题上:applied 为 refuted / 明确 P3 的 downgraded 的 P1/P2 移出 findings;P1→P2 的 reclassified 留在 findings。
+ * 把 enforce 的核对结果用到阻断问题上:rejected / 明确范围外 / 既有问题的 P1/P2 移出 findings;
+ * confirmed 与 insufficient-evidence 留在 findings,P1→P2 的 reclassified 也留在 findings。
  * 按单条 finding 的 uid 对应(不是跨轮的 key:不同位置的同名问题共用一个 key,按 key 会让一条的推翻带走另一条);
  * 没核到的(超出 maxFindings、超时、出错、预算不够)、被确认的、P0、没有 uid 的、旧 downgraded 未标明 P3 的一律保留阻断。
  * mode 不是 enforce、没有核对结果时原样返回。
  * @returns {{findings:object[], refuted:object[], downgraded:object[]}} refuted / downgraded 是移出的问题(带核对员给出的证据与理由)
  */
 export function applyVerification({ findings, verification }) {
-  const out = { findings, refuted: [], downgraded: [] };
+  const out = { findings, refuted: [], downgraded: [], preExisting: [], outOfScope: [], insufficientEvidence: [] };
   if (verification?.mode !== 'enforce' || !Array.isArray(verification.items)) return out;
   const byUid = new Map(verification.items.filter((i) => i.ok && i.applied && i.uid).map((i) => [i.uid, i]));
-  if (!byUid.size) return out;
-  out.findings = [];
-  for (const finding of findings) {
-    const item = ['P1', 'P2'].includes(finding.severity) && finding.uid ? byUid.get(finding.uid) : null;
-    if (!item) { out.findings.push(finding); continue; }
-    if (item.applied === 'reclassified') {
-      const body = String(finding.body ?? '').replace(/^\s*\[P1\]/, '[P2]');
-      out.findings.push({ ...finding, severity: 'P2', body });
-      continue;
+  if (byUid.size) {
+    out.findings = [];
+    for (const finding of findings) {
+      const item = ['P1', 'P2'].includes(finding.severity) && finding.uid ? byUid.get(finding.uid) : null;
+      if (!item) { out.findings.push(finding); continue; }
+      if (item.applied === 'reclassified') {
+        const body = String(finding.body ?? '').replace(/^\s*\[P1\]/, '[P2]');
+        out.findings.push({ ...finding, severity: 'P2', body });
+        continue;
+      }
+      const record = { key: finding.key, uid: finding.uid, severity: finding.severity, path: finding.path, line: finding.line ?? null, title: finding.title ?? '',
+        evidence: item.evidence ?? [], note: item.note ?? '' };
+      if (item.applied === 'refuted') { out.refuted.push(record); continue; }
+      if (item.applied === 'downgraded' && item.verifiedSeverity === 'P3') { out.downgraded.push(record); continue; }
+      if (item.applied === 'out-of-scope') { out.outOfScope.push(record); continue; }
+      if (item.applied === 'pre-existing') { out.preExisting.push(record); continue; }
+      out.findings.push(finding);
     }
-    const record = { key: finding.key, uid: finding.uid, severity: finding.severity, path: finding.path, line: finding.line ?? null, title: finding.title ?? '',
-      evidence: item.evidence ?? [], note: item.note ?? '' };
-    if (item.applied === 'refuted') { out.refuted.push(record); continue; }
-    if (item.applied === 'downgraded' && item.verifiedSeverity === 'P3') { out.downgraded.push(record); continue; }
-    out.findings.push(finding);
+  }
+  for (const item of verification.items) {
+    if (!item.uid || item.applied || !item.ok) continue;
+    const finding = findings.find((candidate) => candidate.uid === item.uid);
+    if (!finding) continue;
+    const record = { key: finding.key, uid: finding.uid, severity: finding.severity, path: finding.path, line: finding.line ?? null,
+      title: finding.title ?? '', evidence: item.evidence ?? [], note: item.note ?? '' };
+    if (item.status === 'insufficient-evidence') out.insufficientEvidence.push(record);
   }
   return out;
 }
