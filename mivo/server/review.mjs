@@ -27,7 +27,7 @@ import { TIER_DEFAULTS, DEFAULT_JOB_TIMEOUT_MIN, MIN_FALLBACK_MS, SETTLE_MS, FAL
 import { checkTarget, toMirrorDispatchArgs } from '../lib/checks.mjs';
 import { toDefaultBranchRequest, parseDefaultBranch } from '../lib/default-branch.mjs'; // [MIVO-PATCH reviewer-app]
 import { readHealth, toHealthReason } from '../lib/health.mjs';
-import { loadFeatures, runVerification, buildVerifyPrompt, applyVerification, agentInstructionFiles, toUnavailableModels, VERIFY_SCHEMA } from '../lib/verify.mjs';
+import { loadFeatures, runVerification, buildVerifyPrompt, applyVerification, restoreVerifierBuckets, agentInstructionFiles, toUnavailableModels, VERIFY_SCHEMA } from '../lib/verify.mjs';
 import { checkEvidence, toLocationFiles } from '../lib/finding.mjs';
 import { runCodex, readCodexVersion, removeRunArtifacts } from './codex.mjs';
 import { toKeyRing, toKeySwitch, switchToBackup, noteKeyResult, activeCredentials, keyTexts, toCredentialSummary, toRateLimitRetry } from './keys.mjs';
@@ -950,6 +950,7 @@ async function publish() {
       ruledKept = previous.mivo?.ruledKept ?? [];
       convergence = previous.mivo?.convergence ?? null;
       verifierOverruled = previous.mivo?.verifierOverruled ?? [];
+      ({ preExisting: verifierPreexisting, outOfScope: verifierOutOfScope, insufficientEvidence: verifierInsufficientEvidence } = restoreVerifierBuckets(previous.mivo));
       // 沿用的阻断问题被采信的盯梢裁决(#124)或按 key 转的 issue(#127)覆盖时重判,报告的 Findings/Overall 跟着改写;
       // 没有覆盖就原样沿用。
       let movedDeferred;
