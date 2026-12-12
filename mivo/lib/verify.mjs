@@ -44,12 +44,13 @@ export function loadFeatures(file, read = readFileSync) {
 export const VERIFY_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['verdict', 'evidence', 'note', 'severity'],
+  // codex --output-schema 走严格结构化输出:每一层 properties 的每个键都必须列进 required,漏一个接口直接 400(#291)。
+  required: ['verdict', 'status', 'evidence', 'note', 'severity'],
   properties: {
     verdict: { type: 'string', enum: ['confirmed', 'refuted', 'downgraded', 'unknown', 'rejected', 'pre-existing', 'out-of-scope', 'insufficient-evidence'],
       description: '兼容字段:confirmed=论断成立;rejected/refuted=找到了驳倒它的事实;pre-existing=PR 之前已存在;out-of-scope/downgraded=不属于本 PR 必须处理的范围;insufficient-evidence/unknown=证据不足,仍阻断' },
     status: { type: 'string', enum: ['confirmed', 'rejected', 'pre-existing', 'out-of-scope', 'insufficient-evidence'],
-      description: '规范化核对结果。新答卷优先填写 status；旧答卷可只填写 verdict。' },
+      description: '规范化核对结果,必填,与 verdict 含义一致;服务器优先按 status 判定。' },
     evidence: { type: 'array', description: '你核对到的事实所在位置,最多 8 项;refuted 时至少 1 项,必须是 head 上真实存在的文件和行号',
       items: { type: 'object', additionalProperties: false, required: ['path', 'line'], properties: { path: { type: 'string' }, line: { type: ['integer', 'null'] } } } },
     note: { type: 'string', description: '一两句话说明依据(refuted)或降级理由(downgraded),不超过 600 字' },

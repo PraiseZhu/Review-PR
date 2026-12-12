@@ -66,7 +66,7 @@ test('选择与模型:只核 P1/P2(P0 永不核),P1 优先;超出上限的不核
   assert.doesNotMatch(JSON.stringify(VERIFY_SCHEMA), /maxLength|minItems|maxItems/);
   assert.deepEqual(VERIFY_SCHEMA.properties.verdict.enum, ['confirmed', 'refuted', 'downgraded', 'unknown', 'rejected', 'pre-existing', 'out-of-scope', 'insufficient-evidence']);
   assert.deepEqual(VERIFY_SCHEMA.properties.status.enum, ['confirmed', 'rejected', 'pre-existing', 'out-of-scope', 'insufficient-evidence']);
-  assert.deepEqual(VERIFY_SCHEMA.required, ['verdict', 'evidence', 'note', 'severity']);
+  assert.deepEqual(VERIFY_SCHEMA.required, ['verdict', 'status', 'evidence', 'note', 'severity']);
   assert.deepEqual(VERIFY_SCHEMA.properties.severity.enum, ['P1', 'P2', 'P3', null]);
   const prompt = buildVerifyPrompt({ finding: { severity: 'P1', title: '空指针', path: 'a.ts', line: 3, trigger: 't', behavior: 'b', impact: 'i', evidence: [{ path: 'a.ts', line: 3 }] }, workdir: '/w' });
   assert.match(prompt, /## 核对任务/);
