@@ -64,7 +64,8 @@ test('选择与模型:只核 P1/P2(P0 永不核),P1 优先;超出上限的不核
   assert.deepEqual(pickVerifierModel({ configured, answeredBy: 'openai/gpt-6.1-sol', primary }), { model: 'openai/gpt-6-luna', effort: 'medium' }, '主审 fallback 到 sol 时核对员改用 luna');
   assert.equal(pickVerifierModel({ configured, answeredBy: 'openai/gpt-6.1-sol', primary: { model: 'openai/gpt-6.1-sol' } }), null);
   assert.doesNotMatch(JSON.stringify(VERIFY_SCHEMA), /maxLength|minItems|maxItems/);
-  assert.deepEqual(VERIFY_SCHEMA.properties.verdict.enum, ['confirmed', 'refuted', 'downgraded', 'unknown']);
+  assert.deepEqual(VERIFY_SCHEMA.properties.verdict.enum, ['confirmed', 'refuted', 'downgraded', 'unknown', 'rejected', 'pre-existing', 'out-of-scope', 'insufficient-evidence']);
+  assert.deepEqual(VERIFY_SCHEMA.properties.status.enum, ['confirmed', 'rejected', 'pre-existing', 'out-of-scope', 'insufficient-evidence']);
   assert.deepEqual(VERIFY_SCHEMA.required, ['verdict', 'evidence', 'note', 'severity']);
   assert.deepEqual(VERIFY_SCHEMA.properties.severity.enum, ['P1', 'P2', 'P3', null]);
   const prompt = buildVerifyPrompt({ finding: { severity: 'P1', title: '空指针', path: 'a.ts', line: 3, trigger: 't', behavior: 'b', impact: 'i', evidence: [{ path: 'a.ts', line: 3 }] }, workdir: '/w' });
@@ -143,8 +144,38 @@ test('applyVerification:按单条 finding 的 uid 应用;推翻/降级的 P1 移
   assert.deepEqual(out.findings.map((f) => f.title), ['被确认', '同 key 的 P0', '同 key 的另一条 P1(没核到)', '核对出错', '没核到', '没有 uid']);
   assert.deepEqual(out.refuted, [{ key: 'a', uid: 'ua', severity: 'P1', path: 'a.ts', line: 1, title: '被推翻', evidence: [{ path: 'x.ts', line: 3 }], note: '依据' }]);
   assert.deepEqual(out.downgraded.map((f) => f.title), ['被降级']);
-  for (const mode of ['shadow', 'off']) assert.deepEqual(applyVerification({ findings, verification: { ...verification, mode } }), { findings, refuted: [], downgraded: [] });
+  for (const mode of ['shadow', 'off']) assert.deepEqual(applyVerification({ findings, verification: { ...verification, mode } }), { findings, refuted: [], downgraded: [], preExisting: [], outOfScope: [], insufficientEvidence: [] });
   assert.deepEqual(applyVerification({ findings, verification: null }).findings, findings);
+});
+
+test('规范化核对状态:既有/范围外可移出阻断,证据不足仍保留阻断并单列', async () => {
+  const findings = [
+    { severity: 'P1', key: 'a', uid: 'ua', path: 'a.ts', line: 1, title: '既有' },
+    { severity: 'P2', key: 'b', uid: 'ub', path: 'b.ts', line: 2, title: '范围外' },
+    { severity: 'P1', key: 'c', uid: 'uc', path: 'c.ts', line: 3, title: '待核实' },
+  ];
+  const result = await runVerification({ findings, config: CFG, ...same, remainingMs: () => 90 * MIN,
+    checkEvidence: () => ({ complete: true }), runOne: async (_finding, index) => ok([
+      { status: 'pre-existing', evidence: [{ path: 'a.ts', line: 1 }], note: 'base 上已存在' },
+      { status: 'out-of-scope', evidence: [{ path: 'b.ts', line: 2 }], note: '任务正文明确不包含该文件' },
+      { status: 'insufficient-evidence', evidence: [], note: '缺少可复现输入' },
+    ][index], 1000) });
+  assert.deepEqual(result.items.map((item) => [item.uid, item.status, item.applied]), [
+    ['ua', 'pre-existing', 'pre-existing'], ['uc', 'out-of-scope', 'out-of-scope'], ['ub', 'insufficient-evidence', null],
+  ]);
+  const applied = applyVerification({ findings, verification: result });
+  assert.deepEqual(applied.findings.map((finding) => finding.uid), ['ub']);
+  assert.deepEqual(applied.preExisting.map((finding) => finding.uid), ['ua']);
+  assert.deepEqual(applied.outOfScope.map((finding) => finding.uid), ['uc']);
+  assert.deepEqual(applied.insufficientEvidence.map((finding) => finding.uid), ['ub']);
+});
+
+test('全是证据不足时:所有 finding 继续阻断,待核实分桶不丢', () => {
+  const findings = [{ severity: 'P1', key: 'a', uid: 'ua', path: 'a.ts', line: 1, title: '待核实' }];
+  const applied = applyVerification({ findings, verification: { mode: 'enforce', items: [{ key: 'a', uid: 'ua', ok: true,
+    status: 'insufficient-evidence', applied: null, evidence: [], note: '缺少可复现输入' }] } });
+  assert.deepEqual(applied.findings, findings);
+  assert.deepEqual(applied.insufficientEvidence.map((item) => item.uid), ['ua']);
 });
 
 test('报告:核对员推翻/降级各单列一节(公开标题与证据/理由);#248 SC2 全部卡点被推翻/降级时照常写不阻断,不再请人工看一眼', () => {

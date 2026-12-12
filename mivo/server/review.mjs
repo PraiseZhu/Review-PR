@@ -929,6 +929,9 @@ async function publish() {
     let convergence = null;
     let verifierRefuted = [];
     let verifierDowngraded = [];
+    let verifierPreexisting = [];
+    let verifierOutOfScope = [];
+    let verifierInsufficientEvidence = [];
     let verifierOverruled = [];
     let hadBlockers = false;
     let reusedReview = null;
@@ -985,7 +988,11 @@ async function publish() {
       findings = verified.findings;
       verifierRefuted = verified.refuted;
       verifierDowngraded = verified.downgraded;
-      verifierOverruled = [...verified.refuted.map((f) => ({ ...f, verdict: 'refuted' })), ...verified.downgraded.map((f) => ({ ...f, verdict: 'downgraded' }))]
+      verifierPreexisting = verified.preExisting;
+      verifierOutOfScope = verified.outOfScope.filter((f) => !verified.downgraded.some((d) => d.uid === f.uid));
+      verifierInsufficientEvidence = verified.insufficientEvidence;
+      verifierOverruled = [...verified.refuted.map((f) => ({ ...f, verdict: 'refuted', status: 'rejected' })), ...verified.downgraded.map((f) => ({ ...f, verdict: 'downgraded', status: 'out-of-scope' })),
+        ...verifierPreexisting.map((f) => ({ ...f, verdict: 'pre-existing', status: 'pre-existing' })), ...verifierOutOfScope.map((f) => ({ ...f, verdict: 'out-of-scope', status: 'out-of-scope' }))]
         .map((f) => ({ ...f, title: scrubSecrets(f.title).text, note: scrubSecrets(f.note).text }));
       const rank = { P0: 0, P1: 1, P2: 2 };
       const severityByKey = new Map();
@@ -1023,7 +1030,7 @@ async function publish() {
         ? computeHandoffStats({ review: handoffReview, coverage: handoffCoverage, meta: checked.handoffCoverageMeta ?? {}, findings, head: input.head, runId: input.runId }) : null;
       if (handoffReview) Object.assign(result.mivo, { handoffReview: toHandoffSnapshot(handoffReview), handoffCoverage, handoffCoverageMeta: checked.handoffCoverageMeta ?? {}, ...(handoffStats ? { handoffStats } : {}) });
       report = finalizeReport({ report: checked.report, findings, deferred, deferralsRejected: state.deferrals?.rejected ?? [],
-        preexisting, late: lateFindings, beyondTask, ruledKept, adjudicatedKept, verifierRefuted, verifierDowngraded,
+        preexisting, late: lateFindings, beyondTask, ruledKept, adjudicatedKept, verifierRefuted, verifierDowngraded, verifierPreexisting, verifierOutOfScope, verifierInsufficientEvidence,
         verifierUnavailable: unverifiedCount ? { count: unverifiedCount, reason: scrubSecrets(state.verification?.unavailable ?? '').text } : null, convergenceLines: renderConvergenceSection(convergence, stuck),
         pr: input.pr, url: state.context.url, head: input.head,
         base: input.base, diffHash: state.context.evidence?.diffHash, tier: state.tier,
@@ -1055,7 +1062,8 @@ async function publish() {
     Object.assign(result, { enteredReview: true, reviewed: true, reviewClean: findings.length === 0, reportFile: 'report.md' });
     // 结果包只带 issue 号和未采用原因,不带 PR 说明原文。
     Object.assign(result.mivo, { reportComplete: true, findings: findings.map(toStoredFinding), deferred: deferred.map(toStoredFinding), preexisting, lateFindings, beyondTask, ruledKept, adjudicatedKept, convergence,
-      rulesSource: state.rulesSource ?? null, verification: toStoredVerification(state.verification), verifierOverruled, verifierOverruledAll: allOverruled, deferrals: {
+      rulesSource: state.rulesSource ?? null, verification: toStoredVerification(state.verification), verifierOverruled, verifierOverruledAll: allOverruled,
+      verifierPreexisting, verifierOutOfScope, verifierInsufficientEvidence, deferrals: {
       verified: (state.deferrals?.verified ?? []).map((d) => d.issue),
       rejected: (state.deferrals?.rejected ?? []).map((r) => ({ issue: r.issue, ref: r.ref, reason: r.reason })),
     } });
