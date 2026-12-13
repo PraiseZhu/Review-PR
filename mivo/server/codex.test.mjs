@@ -284,28 +284,35 @@ test('SC1 runCodex(#295):stderr 有启动说明、stdout 有 400 结构化错误
   assert.equal(r.quota, false, '不改额度判定口径');
 });
 
-test('SC1 runCodex(#295):只有顶层 error 事件(无 turn.failed)时也优先写结构化错误,不被 stderr 盖住', async () => {
+test('SC1 runCodex(#295):只有顶层非重连 error 事件(无 turn.failed)时也优先写结构化错误,多行保留首行原因', async () => {
+  const multiLineError = `${SCHEMA_400}\nReceived Model Group=openai/m\nAvailable Model Group Fallbacks=None\nLiteLLM Retried: 0 times`;
   const r = await runFake([
-    line({ type: 'error', message: 'Reconnecting... 1/5 (unexpected status 502 Bad Gateway)' }),
+    line({ type: 'error', message: multiLineError }),
     `process.stderr.write(${JSON.stringify(`${CODEX_STDERR_BANNER}\n`)});`,
     'process.exit(1);',
   ].join('\n'));
   assert.equal(r.ok, false);
-  assert.match(r.error, /502 Bad Gateway/);
+  assert.match(r.error, /invalid_json_schema/);
+  assert.match(r.error, /Missing 'status'/);
   assert.doesNotMatch(r.error, /run this turn from the TUI/);
   assert.equal(r.keyFailure, null);
   assert.equal(r.quota, false);
 });
 
-test('SC2 runCodex(#295):没有顶层 error/turn.failed 结构化事件时回退到 stderr 末尾(忽略 item.completed 的 error 提示)', async () => {
-  const r = await runFake([
-    line({ type: 'thread.started', thread_id: 't' }),
-    line({ type: 'item.completed', item: { id: 'item_0', type: 'error', message: 'Model metadata not found.' } }),
-    "process.stderr.write('line 1\\nline 2\\nfatal: config parse failed\\n');",
-    'process.exit(2);',
-  ].join('\n'));
-  assert.equal(r.ok, false);
-  assert.equal(r.error, 'codex exec 退出码 2:line 1 | line 2 | fatal: config parse failed');
+test('SC2 runCodex(#295):没有最终结构化错误时回退到 stderr 末尾(无 message 事件、仅重连事件与 item.completed 均不遮住 stderr)', async () => {
+  for (const events of [
+    [line({ type: 'thread.started', thread_id: 't' }), line({ type: 'item.completed', item: { id: 'item_0', type: 'error', message: 'Model metadata not found.' } })],
+    [line({ type: 'error', message: 'Reconnecting... 1/5 (unexpected status 502 Bad Gateway)' })],
+    [line({ type: 'error' }), line({ type: 'turn.failed', error: {} })],
+  ]) {
+    const r = await runFake([
+      ...events,
+      "process.stderr.write('line 1\\nline 2\\nfatal: config parse failed\\n');",
+      'process.exit(2);',
+    ].join('\n'));
+    assert.equal(r.ok, false);
+    assert.equal(r.error, 'codex exec 退出码 2:line 1 | line 2 | fatal: config parse failed');
+  }
 
   const empty = await runFake('process.exit(1);');
   assert.equal(empty.ok, false);
