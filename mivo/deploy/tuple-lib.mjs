@@ -142,8 +142,10 @@ export function classifySmokeItem({ role, model, effort, requestId, check = null
   }
   if (primary?.configured && primary?.smoke && !primary.smoke.ok) {
     if (toInfraFailure(primary.smoke)) {
-      const backupFormatFail = Boolean(primary.smoke.keyFailure && backup?.configured && backup?.smoke && !backup.smoke.ok && !toInfraFailure(backup.smoke));
-      return { ...base, kind: backupFormatFail ? 'format' : 'infra', reason: verdict.reason, warnings: verdict.warnings };
+      // 主 key 临时故障(超时/5xx/key 或额度)时,check.mjs 仍会用同一真格式跑备用 key;备用 key 明确报格式类失败说明新版本格式已坏,须回滚。
+      const backupFormatFail = Boolean(backup?.configured && backup?.smoke && !backup.smoke.ok && !toInfraFailure(backup.smoke));
+      const reason = backupFormatFail ? (backup.smoke.error || verdict.reason) : verdict.reason;
+      return { ...base, kind: backupFormatFail ? 'format' : 'infra', reason, warnings: verdict.warnings };
     }
     return { ...base, kind: 'format', reason: verdict.reason, warnings: verdict.warnings };
   }

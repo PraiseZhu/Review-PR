@@ -665,15 +665,27 @@ test('SC2 换版后冒烟·classifySmokeItem 与 toSmokeDecision 区分通过、
   const nonceBad = classifySmokeItem({ ...req, runId: 104, check: makeCheck({ ok: false, error: '模型交回的随机数对不上(没有真的调用工具)', keyFailure: null }) });
   assert.equal(nonceBad.kind, 'format');
 
-  // 主 key 401 但备用 key 报 400 格式错 → 仍判 format(证明真格式坏了)
-  const backup400 = classifySmokeItem({
-    ...req, runId: 105,
-    check: makeCheck(
-      { ok: false, error: 'HTTP 401 Unauthorized', keyFailure: { kind: 'auth', status: 401 } },
-      { ok: false, error: '400 invalid_json_schema', keyFailure: null },
-    ),
+  // 主 key 401/超时/502 但备用 key 报 400 格式错或随机数对不上 → 仍判 format(证明真格式坏了,须回滚)
+  for (const primaryInfra of [
+    { ok: false, error: 'HTTP 401 Unauthorized', keyFailure: { kind: 'auth', status: 401 } },
+    { ok: false, error: 'unexpected status 502 Bad Gateway', keyFailure: null },
+    { ok: false, error: 'codex 超时', timedOut: true, keyFailure: null },
+  ]) {
+    const backup400 = classifySmokeItem({
+      ...req, runId: 105,
+      check: makeCheck(primaryInfra, { ok: false, error: '400 invalid_json_schema', keyFailure: null }),
+    });
+    assert.equal(backup400.kind, 'format', primaryInfra.error);
+    assert.match(backup400.reason, /invalid_json_schema/);
+    assert.equal(toSmokeDecision([backup400, passP]).action, 'rollback', primaryInfra.error);
+  }
+  // 主 key 502 但备用 key 通过:不属于格式错,仍按临时故障只报警不回滚
+  const primary502BackupOk = classifySmokeItem({
+    ...req, runId: 106,
+    check: makeCheck({ ok: false, error: 'unexpected status 502 Bad Gateway', keyFailure: null }, { ok: true, error: null, keyFailure: null }),
   });
-  assert.equal(backup400.kind, 'format');
+  assert.equal(primary502BackupOk.kind, 'infra');
+  assert.equal(toSmokeDecision([primary502BackupOk, passP]).action, 'alert');
 
   // 3. 临时故障(超时、卡住、网关 502、key/额度、派发失败、维护窗口) → alert,绝不 rollback
   const infraCases = [
