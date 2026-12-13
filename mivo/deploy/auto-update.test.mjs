@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 import { DEPLOY_LOCK_REL, HOSTS, toDeployLockText } from './tuple-lib.mjs';
 import { RECORD_DIR_REL } from './orphan-hold.mjs';
+import { runAutoUpdate } from './auto-update.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'auto-update.mjs');
 const B = 'b'.repeat(40);
@@ -178,4 +179,175 @@ test('孤儿停点:不认识的参数和 --help 在回收之前就结束,一个�
   assert.equal(help.status, 0);
   assert.equal(fs.existsSync(planted.hold), true);
   assert.equal(fs.existsSync(planted.lock), true);
+});
+
+// SC2: 注入子进程覆盖换版后冒烟三种结果(通过 / 格式类失败回滚 / 临时故障不回滚)与维护窗口等待。
+function setupInjectedSmoke(t, { smokeByRole, rollbackStatus = 0, clock = '2026-12-13T04:00:00.000Z' }) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mivo-auto-update-smoke-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const home = path.join(root, 'home');
+  const logDir = path.join(root, 'logs');
+  const repo = 'xindong/cindy-mivo-plugin';
+  const current = 'a'.repeat(40);
+  const target = 'b'.repeat(40);
+  fs.mkdirSync(path.join(home, 'mivo-prereview/config'), { recursive: true });
+  fs.writeFileSync(path.join(home, 'mivo-prereview/config/mivo.json'), JSON.stringify({ instance: 'mivo', targetRepo: repo, workflowRepo: repo }));
+  fs.mkdirSync(path.join(home, 'mivo-prereview/skill/mivo/config'), { recursive: true });
+  fs.writeFileSync(path.join(home, 'mivo-prereview/skill/mivo/config/review-features.json'), JSON.stringify({
+    verify: { mode: 'enforce', model: 'openai/gpt-6.1-sol', effort: 'medium', tiers: ['standard', 'heavy'], maxFindings: 3, perCallTimeoutMin: 15, budgetMin: 20 },
+  }));
+  fs.mkdirSync(path.join(home, 'mivo-prereview/skill/mivo/deploy'), { recursive: true });
+  fs.writeFileSync(path.join(home, 'mivo-prereview/skill/mivo/deploy/issue-agent-consumers.mjs'), '// stub\n');
+
+  const tupleCalls = [];
+  const consumerCalls = [];
+  const dispatched = [];
+  const sleeps = [];
+  let nextRunId = 7000;
+  const runsByReq = new Map();
+
+  const vars = {
+    MIVO_REVIEW_ROLE_PRIMARY: JSON.stringify({ model: 'deepseek/deepseek-v4.1-flash', effort: 'max' }),
+    MIVO_REVIEW_ROLE_VERIFIER: JSON.stringify({ model: 'openai/gpt-6.2-sol', effort: 'medium' }),
+  };
+
+  const spawnImpl = (cmd, args) => {
+    if (cmd === process.execPath && String(args[0] ?? '').endsWith('deploy-tuple.mjs')) {
+      tupleCalls.push(args.slice(1));
+      const isRollback = tupleCalls.length > 1;
+      return { status: isRollback ? rollbackStatus : 0, stdout: '', stderr: '' };
+    }
+    if (cmd === process.execPath && String(args[0] ?? '').endsWith('issue-agent-consumers.mjs')) {
+      consumerCalls.push(args);
+      return { status: 0, stdout: JSON.stringify({ action: 'unchanged' }), stderr: '' };
+    }
+    if (cmd === 'git') return { status: 0, stdout: `${current}\n`, stderr: '' };
+    if (cmd === 'gh') {
+      const joined = args.join(' ');
+      if (joined.startsWith(`variable get MIVO_REVIEW_SKILL_SHA -R ${repo}`)) return { status: 0, stdout: `${current}\n`, stderr: '' };
+      if (joined.startsWith('api repos/PraiseZhu/Review-PR/commits/main ')) return { status: 0, stdout: `${target}\n`, stderr: '' };
+      if (joined.includes('/compare/')) return { status: 0, stdout: 'ahead\n', stderr: '' };
+      if (joined.includes('/check-runs')) return { status: 0, stdout: JSON.stringify([ok('node-test')]), stderr: '' };
+      if (joined.includes('/contents/.github/workflows/review-pr.yml')) {
+        return { status: 0, stdout: `${Buffer.from('name: review-pr\n').toString('base64')}\n`, stderr: '' };
+      }
+      if (args[0] === 'api' && args[1].includes('/actions/variables')) {
+        return { status: 0, stdout: `${Object.entries(vars).map((e) => JSON.stringify(e)).join('\n')}\n`, stderr: '' };
+      }
+      if (args[0] === 'api' && args[1].includes('/actions/workflows/review-model-check.yml')) {
+        return { status: 0, stdout: 'active\n', stderr: '' };
+      }
+      if (args[0] === 'workflow' && args[1] === 'run') {
+        const fields = Object.fromEntries(args.flatMap((a, i) => (a === '-f' ? [args[i + 1].split('=')] : [])));
+        dispatched.push(fields);
+        nextRunId += 1;
+        runsByReq.set(fields.request_id, { runId: nextRunId, fields });
+        return { status: 0, stdout: '', stderr: '' };
+      }
+      if (args[0] === 'run' && args[1] === 'list') {
+        const list = [...runsByReq.entries()].map(([reqId, r]) => ({ databaseId: r.runId, displayTitle: `review-model-check ${r.fields.role} ${reqId}` }));
+        return { status: 0, stdout: JSON.stringify(list), stderr: '' };
+      }
+      if (args[0] === 'run' && args[1] === 'view') {
+        return { status: 0, stdout: JSON.stringify({ status: 'completed', conclusion: 'success' }), stderr: '' };
+      }
+      if (args[0] === 'run' && args[1] === 'download') {
+        const name = args[args.indexOf('-n') + 1];
+        const outDir = args[args.indexOf('-D') + 1];
+        const reqId = name.replace(/^review-model-check-/, '');
+        const rec = runsByReq.get(reqId);
+        const smoke = smokeByRole[rec.fields.role];
+        const check = {
+          version: 1, requestId: reqId, role: rec.fields.role, model: rec.fields.model, effort: rec.fields.effort,
+          ok: smoke.ok === true, reason: smoke.ok ? '验证通过' : smoke.error,
+          keys: { primary: { configured: true, models: { ok: true, present: true }, smoke }, backup: { configured: false } },
+        };
+        fs.writeFileSync(path.join(outDir, 'check.json'), JSON.stringify(check));
+        return { status: 0, stdout: '', stderr: '' };
+      }
+    }
+    throw new Error(`未预期的子进程调用: ${cmd} ${args.join(' ')}`);
+  };
+
+  return {
+    current, target, logDir, tupleCalls, consumerCalls, dispatched, sleeps,
+    run: (argv = ['--cindy-script', '--log-dir', logDir]) => runAutoUpdate({
+      argv, home, spawnImpl, pollMs: 1,
+      sleepFn: async (ms) => { sleeps.push(ms); },
+      now: () => new Date(clock),
+    }),
+  };
+}
+
+test('SC2 换版后冒烟全部通过:维护窗口内先等至 07:00 后跑核对员与主审冒烟,退出码 0 且含「核对员冒烟通过」', async (t) => {
+  // 北京时间 06:34:00 (UTC 22:34:00)
+  const fx = setupInjectedSmoke(t, {
+    clock: '2026-12-12T22:34:00.000Z',
+    smokeByRole: { verifier: { ok: true, error: null, keyFailure: null }, primary: { ok: true, error: null, keyFailure: null } },
+  });
+  const r = await fx.run();
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(fx.sleeps[0], 26 * 60_000 + 5_000, '06:34 须先等到 07:00:05 维护窗口结束再跑冒烟');
+  assert.equal(fx.tupleCalls.length, 1, '通过时不调用回滚');
+  assert.deepEqual(fx.dispatched.map((d) => [d.role, d.model, d.effort]), [
+    ['verifier', 'openai/gpt-6.2-sol', 'medium'],
+    ['primary', 'deepseek/deepseek-v4.1-flash', 'max'],
+  ]);
+  assert.equal(fx.consumerCalls.length, 1);
+  const frame = JSON.parse(r.stdout.trim());
+  assert.match(frame.resultText, /核对员冒烟通过/);
+  const saved = fs.readdirSync(fx.logDir).filter((f) => f.endsWith('.check.json'));
+  assert.equal(saved.length, 2, '两份 check.json 落盘备查');
+});
+
+test('SC2 换版后冒烟格式类失败(400 invalid_json_schema):新旧参数对调调用回滚,不跑 consumers,退出码 1 且含「冒烟失败，已退回」', async (t) => {
+  const fx = setupInjectedSmoke(t, {
+    smokeByRole: {
+      verifier: { ok: false, error: 'unexpected status 400 Bad Request: invalid_json_schema', keyFailure: null },
+      primary: { ok: true, error: null, keyFailure: null },
+    },
+  });
+  const r = await fx.run();
+  assert.equal(r.code, 1);
+  assert.equal(r.stdout, '');
+  assert.match(r.stderr, /冒烟失败，已退回 aaaaaaa/);
+  assert.equal(fx.tupleCalls.length, 2, '先上线、后回滚');
+  assert.equal(fx.consumerCalls.length, 0, '回滚到旧版后不改 consumers 哈希');
+  const [deployArgs, rollbackArgs] = fx.tupleCalls;
+  const val = (arr, flag) => arr[arr.indexOf(flag) + 1];
+  assert.equal(val(deployArgs, '--old-skill'), fx.current);
+  assert.equal(val(deployArgs, '--new-skill'), fx.target);
+  assert.equal(val(rollbackArgs, '--old-skill'), fx.target);
+  assert.equal(val(rollbackArgs, '--new-skill'), fx.current);
+  assert.equal(val(rollbackArgs, '--old-wf'), val(deployArgs, '--old-wf'));
+  assert.equal(val(rollbackArgs, '--new-wf'), val(deployArgs, '--new-wf'));
+  assert.equal(val(rollbackArgs, '--stop'), 'hold');
+});
+
+test('SC2 换版后冒烟临时故障(网关 502 / 超时):绝不调用回滚,退出码 1 且含「冒烟未完成（临时故障），未回滚」', async (t) => {
+  for (const smoke of [
+    { ok: false, error: 'unexpected status 502 Bad Gateway', keyFailure: null },
+    { ok: false, error: 'codex 超时', timedOut: true, keyFailure: null },
+    { ok: false, error: 'HTTP 401 Unauthorized', keyFailure: { kind: 'auth', status: 401 } },
+  ]) {
+    const fx = setupInjectedSmoke(t, {
+      smokeByRole: { verifier: smoke, primary: { ok: true, error: null, keyFailure: null } },
+    });
+    const r = await fx.run();
+    assert.equal(r.code, 1);
+    assert.equal(r.stdout, '');
+    assert.match(r.stderr, /冒烟未完成（临时故障），未回滚/);
+    assert.equal(fx.tupleCalls.length, 1, `临时故障绝不回滚: ${smoke.error}`);
+    assert.equal(fx.consumerCalls.length, 1, '保持新版在线时仍同步 consumers');
+  }
+});
+
+test('SC2 --smoke-only 只跑冒烟不换版不回滚', async (t) => {
+  const fx = setupInjectedSmoke(t, {
+    smokeByRole: { verifier: { ok: true, error: null, keyFailure: null }, primary: { ok: true, error: null, keyFailure: null } },
+  });
+  const r = await fx.run(['--smoke-only', '--log-dir', fx.logDir]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(fx.tupleCalls.length, 0);
+  assert.match(r.stdout, /核对员冒烟通过/);
 });
