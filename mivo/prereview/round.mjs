@@ -2338,7 +2338,7 @@ function collectServerRun(ctx, entry, active) {
 
 // 从服务器结果包的 mivo.verification 提取核对员失败事件;全部成功或只有设计内跳过时返回 null。
 // 失败指 verification.items[] 里有 ok:false,或顶层有 verification.error;同一轮只记一条,附失败条数与首条错误前 200 字。
-export function toVerifierFailedEvent({ pr, runId, head, verification }) {
+function toVerifierFailedEvent({ pr, runId, head, verification }) {
   if (!verification || typeof verification !== 'object') return null;
   const items = Array.isArray(verification.items) ? verification.items : [];
   const failedItems = items.filter((item) => item && item.ok === false);
@@ -2435,6 +2435,8 @@ function writeTaskResult(ctx, task, result, { raw = false } = {}) {
   if (!raw && payload.outcome === 'error') payload.retry = true;
   writeJson(task.resultFile, payload);
 }
+
+export { toVerifierFailedEvent };
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   main().catch((error) => {
