@@ -158,13 +158,13 @@ export function buildVerifyPrompt({ finding, meta = {}, workdir, rulesBaseDir = 
     '  - 找到了确凿的事实 → `status=rejected`,`verdict=refuted`,`severity=null`,`evidence` 写这些事实所在的文件和行号(至少 1 项,必须真实存在),`note` 写依据。',
     '  - 发现问题在 PR 之前已存在 → `status=pre-existing`,写证据和依据;P0 不得改成 pre-existing。',
     '  - 发现问题不属于本 PR 的任务范围 → `status=out-of-scope`,写证据和依据;不要把“只是建议”当成范围外。',
-    '  - 真实缺陷仍达 P1/P2 → `verdict=confirmed`,`severity` 写核定等级。P1 改判为 P2 时写 `confirmed, severity=P2`,note 必须给改级理由;仍阻断。',
+    '  - 真实缺陷仍达 P1/P2 → `status=confirmed`,`verdict=confirmed`,`severity` 写核定等级。P1 改判为 P2 时写 `confirmed, severity=P2`,note 必须给改级理由;仍阻断。',
     '  - 证据不足或无法核对 → `status=insufficient-evidence`,`verdict=unknown`,`severity=null`,保留主审原判并在报告中列为待核实;不得当成 P3 或 pass。',
     '  - 旧答卷也可用 `verdict=downgraded`,`severity=P3` 表示 out-of-scope。没有证据的 rejected/pre-existing/out-of-scope、没有理由的 out-of-scope，或同类实例未全部满足条件，均无效并照常阻断。',
     '',
     SEVERITY,
     '',
-    '只交一个 JSON 对象:`{"verdict", "evidence", "note", "severity"}`。',
+    '只交一个 JSON 对象:`{"verdict", "status", "evidence", "note", "severity"}`。`status` 与 `verdict` 必须是同一个结论(confirmed↔confirmed、rejected↔refuted 或 rejected、out-of-scope↔downgraded 或 out-of-scope、insufficient-evidence↔unknown 或 insufficient-evidence、pre-existing↔pre-existing),两者矛盾按核对失败处理、照常阻断。',
   ].join('\n');
 }
 
@@ -202,10 +202,13 @@ export async function runVerification({ findings, config, answeredBy, primary, r
       if (infra) down = `核对员模型 ${model.model} ${infra},本轮不再核对`;
       const answer = outcome?.answer;
       const base = { key: keyOf(finding), uid: uidOf(finding), severity: finding.severity, model: model.model, durationMs };
-      const rawStatus = answer?.status ?? answer?.verdict;
-      const status = { refuted: 'rejected', downgraded: 'out-of-scope', unknown: 'insufficient-evidence' }[rawStatus] ?? rawStatus;
-      if (!outcome?.ok || !['confirmed', 'rejected', 'pre-existing', 'out-of-scope', 'insufficient-evidence'].includes(status)) {
-        result.items.push({ ...base, ok: false, applied: null, error: clip(outcome?.ok ? '核对答卷不合格' : outcome?.error || '核对失败', 300) });
+      const toStatus = (v) => ({ refuted: 'rejected', downgraded: 'out-of-scope', unknown: 'insufficient-evidence' }[v] ?? v);
+      const status = toStatus(answer?.status ?? answer?.verdict);
+      // status 与 verdict 都给了却含义不同(如 status=rejected、verdict=confirmed):不知道哪个是真结论,按失败记、照常阻断(#291)。
+      const conflict = outcome?.ok && answer?.status != null && answer?.verdict != null && toStatus(answer.verdict) !== answer.status;
+      if (!outcome?.ok || conflict || !['confirmed', 'rejected', 'pre-existing', 'out-of-scope', 'insufficient-evidence'].includes(status)) {
+        const error = !outcome?.ok ? outcome?.error || '核对失败' : conflict ? `核对答卷 status=${answer.status} 与 verdict=${answer.verdict} 冲突` : '核对答卷不合格';
+        result.items.push({ ...base, ok: false, applied: null, error: clip(error, 300) });
         continue;
       }
       const evidence = (Array.isArray(answer.evidence) ? answer.evidence : []).slice(0, 8)
