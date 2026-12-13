@@ -269,7 +269,7 @@ export async function runCodex({ codexBin, workdir, prompt, schema, model, effor
   const stderr = readFileSync(stderrFile, 'utf8');
   const stdout = readFileSync(stdoutFile, 'utf8');
   const rawAnswer = readFileSync(answerFile, 'utf8').trim();
-  const errorEvents = stdout.split('\n').filter((line) => /"type"\s*:\s*"(?:error|turn\.failed)"/.test(line)).join('\n');
+  const errorEvent = exitCode !== 0 && !timedOut && !idleKilled ? toLastErrorEvent(stdout) : null;
   const finalError = exitCode !== 0 && !timedOut && !idleKilled ? toFinalError(stdout) : null;
   const keyFailure = finalError ? toKeyFailure(finalError) : null;
   // 额度类(Mini 据此暂停派发)只认最终错误判出的 key 问题,而且不含限流(#143):原先用 QUOTA_RE 扫 stderr 和所有 error 事件,
@@ -287,7 +287,7 @@ export async function runCodex({ codexBin, workdir, prompt, schema, model, effor
   const failed = (extra) => ({ ...base, ok: false, stderrTail: toStderrTail(stderr, secrets), ...extra });
   if (timedOut) return failed({ answer: null, error: `审查超时(${Math.round(timeoutMs / 60000)} 分钟)` });
   if (idleKilled) return failed({ answer: null, error: `审查 ${Math.round(idleMs / 60000)} 分钟没有任何输出,判定卡住` });
-  if (exitCode !== 0) return failed({ answer, error: `codex exec 退出码 ${exitCode}:${tail(stderr) || tail(errorEvents) || '无错误输出'}` });
+  if (exitCode !== 0) return failed({ answer, error: `codex exec 退出码 ${exitCode}:${headText(finalError) || headText(errorEvent) || tail(stderr) || '无错误输出'}` });
   if (!answer) return failed({ answer: null, error: '模型没有交出可解析的最终答卷' });
   return { ...base, ok: true, answer, error: null };
 
@@ -296,4 +296,22 @@ export async function runCodex({ codexBin, workdir, prompt, schema, model, effor
   }
 }
 
+function toLastErrorEvent(stdout) {
+  let last = null;
+  for (const line of String(stdout ?? '').split('\n')) {
+    if (!line.includes('"type"')) continue;
+    let event;
+    try { event = JSON.parse(line); } catch { continue; }
+    if (event?.type !== 'error' && event?.type !== 'turn.failed') continue;
+    const msg = typeof event.error?.message === 'string' && event.error.message.trim()
+      ? event.error.message.trim()
+      : typeof event.message === 'string' && event.message.trim()
+        ? event.message.trim()
+        : line.trim();
+    if (msg) last = msg;
+  }
+  return last;
+}
+
+const headText = (text) => String(text ?? '').trim().split('\n').map((s) => s.trim()).filter(Boolean).join(' | ').slice(0, 400);
 const tail = (text) => String(text ?? '').trim().split('\n').slice(-3).join(' | ').slice(0, 400);

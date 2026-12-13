@@ -257,3 +257,57 @@ test('SC6 runCodex(#143):先有 429 重连、最后超时退出的调用不算�
   assert.equal(r.keyFailure, null);
   assert.equal(r.quota, false);
 });
+
+const SCHEMA_400 = 'unexpected status 400 Bad Request: {"error":{"message":"Invalid schema for response_format \'codex_output_schema\': Missing \'status\'.","type":"invalid_request_error","code":"invalid_json_schema"}}';
+const CODEX_STDERR_BANNER = [
+  'OpenAI Codex v0.162.1',
+  '- To review requests yourself, run this turn from the TUI.',
+  'approval_policy="never"',
+].join('\n');
+
+test('SC1 runCodex(#295):stderr 有启动说明、stdout 有 400 结构化错误事件时,error 优先写结构化错误原因', async () => {
+  const r = await runFake([
+    line({ type: 'thread.started', thread_id: 't' }),
+    line({ type: 'item.completed', item: { id: 'item_0', type: 'error', message: 'Model metadata not found.' } }),
+    line({ type: 'error', message: SCHEMA_400 }),
+    line({ type: 'turn.failed', error: { message: SCHEMA_400 } }),
+    `process.stderr.write(${JSON.stringify(`${CODEX_STDERR_BANNER}\n`)});`,
+    'process.exit(1);',
+  ].join('\n'));
+  assert.equal(r.ok, false);
+  assert.match(r.error, /^codex exec 退出码 1:/);
+  assert.match(r.error, /invalid_json_schema/);
+  assert.match(r.error, /Missing 'status'/);
+  assert.doesNotMatch(r.error, /run this turn from the TUI/);
+  assert.match(r.stderrTail, /run this turn from the TUI/, 'stderrTail 仍保留脱敏后的 stderr 末尾');
+  assert.equal(r.keyFailure, null, '不改 key 失败判定口径');
+  assert.equal(r.quota, false, '不改额度判定口径');
+});
+
+test('SC1 runCodex(#295):只有顶层 error 事件(无 turn.failed)时也优先写结构化错误,不被 stderr 盖住', async () => {
+  const r = await runFake([
+    line({ type: 'error', message: 'Reconnecting... 1/5 (unexpected status 502 Bad Gateway)' }),
+    `process.stderr.write(${JSON.stringify(`${CODEX_STDERR_BANNER}\n`)});`,
+    'process.exit(1);',
+  ].join('\n'));
+  assert.equal(r.ok, false);
+  assert.match(r.error, /502 Bad Gateway/);
+  assert.doesNotMatch(r.error, /run this turn from the TUI/);
+  assert.equal(r.keyFailure, null);
+  assert.equal(r.quota, false);
+});
+
+test('SC2 runCodex(#295):没有顶层 error/turn.failed 结构化事件时回退到 stderr 末尾(忽略 item.completed 的 error 提示)', async () => {
+  const r = await runFake([
+    line({ type: 'thread.started', thread_id: 't' }),
+    line({ type: 'item.completed', item: { id: 'item_0', type: 'error', message: 'Model metadata not found.' } }),
+    "process.stderr.write('line 1\\nline 2\\nfatal: config parse failed\\n');",
+    'process.exit(2);',
+  ].join('\n'));
+  assert.equal(r.ok, false);
+  assert.equal(r.error, 'codex exec 退出码 2:line 1 | line 2 | fatal: config parse failed');
+
+  const empty = await runFake('process.exit(1);');
+  assert.equal(empty.ok, false);
+  assert.equal(empty.error, 'codex exec 退出码 1:无错误输出');
+});
