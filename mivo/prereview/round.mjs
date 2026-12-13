@@ -2330,8 +2330,30 @@ function collectServerRun(ctx, entry, active) {
     // 服务器评估的代码扫描三态:wakeCodeScanPrs 的对照基线。
     ...toCodeScanRecord({ codeScan: server.mivo?.codeScan, head: task.head, base: task.baseRefName, completed: completedRun, at: nowIso() }),
   });
+  const verifierFailed = toVerifierFailedEvent({ pr: task.pr, runId: entry.runId, head: task.head, verification: server.mivo?.verification });
+  if (verifierFailed) log('verifier-failed', verifierFailed);
   log('collected', { pr: task.pr, runId: entry.runId, head: task.head, outcome: server.outcome, reviewClean: server.reviewClean });
   return true;
+}
+
+// 从服务器结果包的 mivo.verification 提取核对员失败事件;全部成功或只有设计内跳过时返回 null。
+// 失败指 verification.items[] 里有 ok:false,或顶层有 verification.error;同一轮只记一条,附失败条数与首条错误前 200 字。
+export function toVerifierFailedEvent({ pr, runId, head, verification }) {
+  if (!verification || typeof verification !== 'object') return null;
+  const items = Array.isArray(verification.items) ? verification.items : [];
+  const failedItems = items.filter((item) => item && item.ok === false);
+  const topError = typeof verification.error === 'string' ? verification.error.trim() : '';
+  if (failedItems.length === 0 && !topError) return null;
+  const firstError = failedItems.length > 0
+    ? (failedItems[0].error || topError || '核对失败')
+    : topError;
+  return {
+    pr,
+    runId,
+    head,
+    failed: failedItems.length > 0 ? failedItems.length : 1,
+    error: String(firstError).trim().slice(0, 200),
+  };
 }
 
 // 收口全量的补跑游标(store.prs[pr].pendingFinalFull = { head, runId }):
@@ -2414,8 +2436,10 @@ function writeTaskResult(ctx, task, result, { raw = false } = {}) {
   writeJson(task.resultFile, payload);
 }
 
-main().catch((error) => {
-  if (ENV) log('round-error', { error: error.message });
-  console.error(`[prereview] ${error.message}`);
-  process.exitCode = 1;
-});
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+  main().catch((error) => {
+    if (ENV) log('round-error', { error: error.message });
+    console.error(`[prereview] ${error.message}`);
+    process.exitCode = 1;
+  });
+}

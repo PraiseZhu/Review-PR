@@ -18,7 +18,7 @@
 // 通用参数:[--repo <owner/name>] [--json]。没给 --repo 时取 ~/mivo-prereview/config/mivo.json 的 workflowRepo(Mini 生产实例配置)。
 // 退出码:0 已切换或本来就是;1 没切换(原配置不动);2 写入异常或后台任务意外结束,要人工核对;3 还在进行(只有 --wait)。
 import { existsSync, mkdirSync, readFileSync, appendFileSync, rmSync, writeFileSync, mkdtempSync, openSync, closeSync, renameSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { homedir, tmpdir } from 'node:os';
@@ -77,8 +77,8 @@ const stateDir = () => process.env.MIVO_MODEL_SWITCH_STATE || join(homedir(), 'm
 const gh = (args, options = {}) => run('gh', args, { allowFail: true, timeoutMs: 120_000, ...options });
 const ghText = (r) => String(r.stderr || r.error || r.stdout || '').trim().split('\n').slice(-2).join(' | ').slice(0, 300);
 
-function readVariables(repo) {
-  const r = gh(['api', `repos/${repo}/actions/variables?per_page=100`, '--paginate', '--jq', '.variables[] | [.name, .value] | @json']);
+export function readVariables(repo, { runGh = gh } = {}) {
+  const r = runGh(['api', `repos/${repo}/actions/variables?per_page=100`, '--paginate', '--jq', '.variables[] | [.name, .value] | @json']);
   if (!r.ok) throw new Error(`读不到 ${repo} 的仓库变量:${ghText(r)}`);
   return Object.fromEntries(r.stdout.split('\n').filter(Boolean).map((line) => JSON.parse(line)));
 }
@@ -139,33 +139,36 @@ function writeRole(repo, name, value, previous) {
     : { ok: false, exitCode: 2, reason: `写入没有生效,恢复原值也失败:请到仓库变量里人工核对 ${name}` };
 }
 
-// ── 服务器验证 ────────────────────────────────────────────────────────────
-async function serverCheck({ repo, role, model, effort, requestId, log }) {
-  const wf = gh(['api', `repos/${repo}/actions/workflows/${CHECK_WORKFLOW}`, '--jq', '.state']);
+// ── 服务器验证(供 switch.mjs 与 deploy/auto-update.mjs 共用)────────────────
+export async function serverCheck({
+  repo, role, model, effort, requestId,
+  log = () => {}, runGh = gh, pollMs = POLL_MS, findRunMs = FIND_RUN_MS, waitRunMs = WAIT_RUN_MS, sleepFn = sleep,
+}) {
+  const wf = runGh(['api', `repos/${repo}/actions/workflows/${CHECK_WORKFLOW}`, '--jq', '.state']);
   if (!wf.ok || wf.stdout.trim() !== 'active') return { check: null, runId: null, error: `服务器验证入口 ${CHECK_WORKFLOW} 还没在 ${repo} 的 main 上线(或被停用)` };
-  const dispatched = gh(['workflow', 'run', CHECK_WORKFLOW, '-R', repo, '--ref', 'main',
+  const dispatched = runGh(['workflow', 'run', CHECK_WORKFLOW, '-R', repo, '--ref', 'main',
     '-f', `role=${role}`, '-f', `model=${model}`, '-f', `effort=${effort}`, '-f', `request_id=${requestId}`]);
   if (!dispatched.ok) return { check: null, runId: null, error: `派发服务器验证失败:${ghText(dispatched)}` };
   log(`已派发服务器验证(request ${requestId}),等待 runner 接手…`);
   let runId = null;
-  for (const deadline = Date.now() + FIND_RUN_MS; !runId && Date.now() < deadline;) {
-    await sleep(POLL_MS);
-    const list = gh(['run', 'list', '-R', repo, '--workflow', CHECK_WORKFLOW, '--event', 'workflow_dispatch', '--limit', '30',
+  for (const deadline = Date.now() + findRunMs; !runId && Date.now() < deadline;) {
+    await sleepFn(pollMs);
+    const list = runGh(['run', 'list', '-R', repo, '--workflow', CHECK_WORKFLOW, '--event', 'workflow_dispatch', '--limit', '30',
       '--json', 'databaseId,displayTitle']);
     if (list.ok) runId = (JSON.parse(list.stdout || '[]').find((r) => String(r.displayTitle).includes(requestId)) ?? {}).databaseId ?? null;
   }
-  if (!runId) return { check: null, runId: null, error: `派发后 ${FIND_RUN_MS / 60_000} 分钟找不到这次服务器验证的运行` };
+  if (!runId) return { check: null, runId: null, error: `派发后 ${findRunMs / 60_000} 分钟找不到这次服务器验证的运行` };
   log(`服务器验证运行中:https://github.com/${repo}/actions/runs/${runId}`);
   let info = null;
-  for (const deadline = Date.now() + WAIT_RUN_MS; Date.now() < deadline;) {
-    const view = gh(['run', 'view', String(runId), '-R', repo, '--json', 'status,conclusion']);
+  for (const deadline = Date.now() + waitRunMs; Date.now() < deadline;) {
+    const view = runGh(['run', 'view', String(runId), '-R', repo, '--json', 'status,conclusion']);
     if (view.ok) { info = JSON.parse(view.stdout); if (info.status === 'completed') break; }
-    await sleep(POLL_MS);
+    await sleepFn(pollMs);
   }
-  if (info?.status !== 'completed') return { check: null, runId, error: `服务器验证 ${WAIT_RUN_MS / 60_000} 分钟没有跑完` };
+  if (info?.status !== 'completed') return { check: null, runId, error: `服务器验证 ${waitRunMs / 60_000} 分钟没有跑完` };
   const dir = mkdtempSync(join(tmpdir(), 'mivo-model-check-'));
   try {
-    const dl = gh(['run', 'download', String(runId), '-R', repo, '-n', `review-model-check-${requestId}`, '-D', dir]);
+    const dl = runGh(['run', 'download', String(runId), '-R', repo, '-n', `review-model-check-${requestId}`, '-D', dir]);
     const check = dl.ok ? readJson(join(dir, 'check.json'), null) : null;
     return { check, runId, error: check ? null : `服务器验证没有产出结果(run 结论 ${info.conclusion})` };
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -308,4 +311,6 @@ async function main() {
   process.exit(result.exitCode);
 }
 
-main();
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+  main();
+}

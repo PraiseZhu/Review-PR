@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { serverCheck } from './switch.mjs';
 
 const SWITCH = fileURLToPath(new URL('./switch.mjs', import.meta.url));
 const REPO = 'o/r';
@@ -203,4 +204,30 @@ test('换仓:不给 --repo 时取 ~/mivo-prereview/config/mivo.json 的 workflow
     assert.equal(r.status, 0, r.stderr);
     assert.match(readFileSync(join(t.dir, 'calls.log'), 'utf8'), /^api repos\/acme\/mivo-next\/actions\/variables\?per_page=100 /m);
   } finally { t.done(); }
+});
+
+test('serverCheck 可作为共用函数直接导入调用,派发并取回 check.json', async () => {
+  const calls = [];
+  const checkPayload = { version: 1, requestId: 'au-verifier-12345678', role: 'verifier', model: 'openai/gpt-6.2-sol', effort: 'medium', ok: true };
+  const runGh = (args) => {
+    calls.push(args);
+    if (args[0] === 'api' && args[1].includes('/actions/workflows/')) return { ok: true, stdout: 'active\n', stderr: '' };
+    if (args[0] === 'workflow' && args[1] === 'run') return { ok: true, stdout: '', stderr: '' };
+    if (args[0] === 'run' && args[1] === 'list') return { ok: true, stdout: JSON.stringify([{ databaseId: 9001, displayTitle: 'review-model-check verifier au-verifier-12345678' }]), stderr: '' };
+    if (args[0] === 'run' && args[1] === 'view') return { ok: true, stdout: JSON.stringify({ status: 'completed', conclusion: 'success' }), stderr: '' };
+    if (args[0] === 'run' && args[1] === 'download') {
+      const outDir = args[args.indexOf('-D') + 1];
+      writeFileSync(join(outDir, 'check.json'), JSON.stringify(checkPayload));
+      return { ok: true, stdout: '', stderr: '' };
+    }
+    return { ok: false, stdout: '', stderr: `unexpected ${args.join(' ')}` };
+  };
+  const r = await serverCheck({
+    repo: REPO, role: 'verifier', model: 'openai/gpt-6.2-sol', effort: 'medium', requestId: 'au-verifier-12345678',
+    runGh, pollMs: 1, sleepFn: async () => {},
+  });
+  assert.equal(r.error, null);
+  assert.equal(r.runId, 9001);
+  assert.deepEqual(r.check, checkPayload);
+  assert.ok(calls.some((a) => a[0] === 'workflow' && a[1] === 'run' && a[2] === 'review-model-check.yml'));
 });

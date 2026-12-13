@@ -6,7 +6,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
   HOSTS, DEPLOY_LOCK_REL, DEPLOY_LOCK_PATH, DEPLOY_LOCK_SLACK_MS, toHostCommand, toStopReady, isOwnHold,
-  toUpdateDecision, toCheckExit, toCompleteFrame, toDeployArgs,
+  toUpdateDecision, toCheckExit, toCompleteFrame, toDeployArgs, toRollbackArgs,
+  msUntilBusinessWindow, classifySmokeItem, toSmokeDecision, toSmokeAutoUpdateFinish,
   toFinalizeFailure, toAutoUpdateFinish, toLockAcquire, toDeployLockText, isOwnLock, toLockExpiresAt,
   toLockKeep, toLockBlockedText, toLinkLockScript, toReleaseLockScript, finalizeDeployError,
   RELEASE_LOCK_RETRIES, toReleaseLockResult, DEPLOY_LOCK_CLAIM_SUFFIX,
@@ -613,4 +614,116 @@ test('派发前提·汇总:全满足是空数组,不满足的每项各占一条'
   const bad = toDispatchProblems({ ...good, mode: 'dry-run', registration: { path: good.registration.path, state: 'disabled_manually' } });
   assert.equal(bad.length, 2);
   assert.equal(toDispatchProblems({ workflowText: null, registration: null, rules: null, mode: null }).length, 4);
+});
+
+test('换版后冒烟·维护窗口等待时间:06:00–07:00(北京时间)返回剩余毫秒加余量,窗口外返回 0', () => {
+  // 北京时间 06:34:00 = UTC 22:34:00 → 距 07:00:00 还有 26 分钟,加 5 秒余量
+  assert.equal(msUntilBusinessWindow(new Date('2026-12-12T22:34:00.000Z')), 26 * 60_000 + 5_000);
+  // 北京时间 06:59:59.500 → 500ms + 5000ms
+  assert.equal(msUntilBusinessWindow(new Date('2026-12-12T22:59:59.500Z')), 5_500);
+  // 北京时间 07:00:00 与 05:59:59 与 12:00:00 都不用等
+  assert.equal(msUntilBusinessWindow(new Date('2026-12-12T23:00:00.000Z')), 0);
+  assert.equal(msUntilBusinessWindow(new Date('2026-12-12T21:59:59.000Z')), 0);
+  assert.equal(msUntilBusinessWindow(new Date('2026-12-13T04:00:00.000Z')), 0);
+});
+
+test('换版后冒烟·toRollbackArgs 对调新旧 skill 参数,workflow 保持不变', () => {
+  assert.deepEqual(toRollbackArgs({ current: A, target: B, wf: WF, recordDir: '/tmp/log', maxWaitMin: 40 }), [
+    '--on', 'mini', '--old-skill', B, '--new-skill', A, '--old-wf', WF, '--new-wf', WF,
+    '--stop', 'hold', '--max-wait-min', '40', '--record-dir', '/tmp/log',
+  ]);
+});
+
+test('SC2 换版后冒烟·classifySmokeItem 与 toSmokeDecision 区分通过、格式类失败与临时故障', () => {
+  const req = { role: 'verifier', model: 'openai/gpt-6.2-sol', effort: 'medium', requestId: 'au-verifier-11111111' };
+  const makeCheck = (primarySmoke, backupSmoke = { ok: true, error: null, keyFailure: null }) => ({
+    version: 1, requestId: req.requestId, role: req.role, model: req.model, effort: req.effort,
+    ok: primarySmoke.ok === true,
+    keys: {
+      primary: { configured: true, models: { ok: true, present: true }, smoke: primarySmoke },
+      backup: backupSmoke ? { configured: true, models: { ok: true, present: true }, smoke: backupSmoke } : { configured: false },
+    },
+  });
+
+  // 1. 通过
+  const passV = classifySmokeItem({ ...req, runId: 101, check: makeCheck({ ok: true, error: null, keyFailure: null }) });
+  assert.equal(passV.kind, 'pass');
+  const passP = classifySmokeItem({
+    role: 'primary', model: 'deepseek/deepseek-v4.1-flash', effort: 'max', requestId: 'au-primary-22222222', runId: 102,
+    check: {
+      version: 1, requestId: 'au-primary-22222222', role: 'primary', model: 'deepseek/deepseek-v4.1-flash', effort: 'max', ok: true,
+      keys: { primary: { configured: true, smoke: { ok: true, error: null, keyFailure: null } }, backup: { configured: false } },
+    },
+  });
+  assert.equal(toSmokeDecision([passV, passP]).action, 'pass');
+
+  // 2. 格式类失败(400 invalid_json_schema / 随机数对不上) → rollback
+  const schema400 = classifySmokeItem({ ...req, runId: 103, check: makeCheck({ ok: false, error: 'unexpected status 400 Bad Request: invalid_json_schema', keyFailure: null }) });
+  assert.equal(schema400.kind, 'format');
+  assert.equal(toSmokeDecision([schema400, passP]).action, 'rollback');
+
+  const nonceBad = classifySmokeItem({ ...req, runId: 104, check: makeCheck({ ok: false, error: '模型交回的随机数对不上(没有真的调用工具)', keyFailure: null }) });
+  assert.equal(nonceBad.kind, 'format');
+
+  // 主 key 401 但备用 key 报 400 格式错 → 仍判 format(证明真格式坏了)
+  const backup400 = classifySmokeItem({
+    ...req, runId: 105,
+    check: makeCheck(
+      { ok: false, error: 'HTTP 401 Unauthorized', keyFailure: { kind: 'auth', status: 401 } },
+      { ok: false, error: '400 invalid_json_schema', keyFailure: null },
+    ),
+  });
+  assert.equal(backup400.kind, 'format');
+
+  // 3. 临时故障(超时、卡住、网关 502、key/额度、派发失败、维护窗口) → alert,绝不 rollback
+  const infraCases = [
+    classifySmokeItem({ ...req, runId: 201, check: makeCheck({ ok: false, timedOut: true, error: 'codex 超时' }, null) }),
+    classifySmokeItem({ ...req, runId: 202, check: makeCheck({ ok: false, idleKilled: true, error: '无输出' }, null) }),
+    classifySmokeItem({ ...req, runId: 203, check: makeCheck({ ok: false, error: 'unexpected status 502 Bad Gateway' }, null) }),
+    classifySmokeItem({ ...req, runId: 204, check: makeCheck({ ok: false, keyFailure: { kind: 'auth', status: 401 }, error: 'HTTP 401' }, null) }),
+    classifySmokeItem({ ...req, runId: 205, check: makeCheck({ ok: false, quota: true, error: 'budget exceeded' }, null) }),
+    classifySmokeItem({ ...req, runId: null, error: '派发服务器验证失败:HTTP 502' }),
+    classifySmokeItem({ ...req, runId: 206, check: { version: 1, requestId: req.requestId, role: req.role, model: req.model, effort: req.effort, ok: false, reason: '北京时间 06:00–07:00 是审查机维护窗口', keys: {} } }),
+  ];
+  for (const item of infraCases) {
+    assert.equal(item.kind, 'infra', item.reason);
+    assert.equal(toSmokeDecision([item, passP]).action, 'alert', item.reason);
+  }
+
+  // 一项格式错 + 一项临时故障:格式错优先触发 rollback
+  assert.equal(toSmokeDecision([schema400, infraCases[0]]).action, 'rollback');
+});
+
+test('SC2 换版后冒烟·toSmokeAutoUpdateFinish 三种收尾文字与退出码', () => {
+  const pass = toSmokeAutoUpdateFinish({
+    deployReason: 'aaaaaaa → bbbbbbb', current: A, log: '/tmp/a.log',
+    smoke: { action: 'pass', reason: '核对员 run 101、主审 run 102' },
+    consumers: 'issue 评估放行哈希已是最新',
+  });
+  assert.equal(pass.code, 0);
+  assert.match(pass.text, /核对员冒烟通过/);
+  assert.match(pass.text, /issue 评估放行哈希已是最新/);
+
+  const rolledBack = toSmokeAutoUpdateFinish({
+    deployReason: 'aaaaaaa → bbbbbbb', current: A, log: '/tmp/a.log',
+    smoke: { action: 'rollback', reason: '核对员:400 invalid_json_schema(run 103)' },
+    rollback: { status: 0, log: '/tmp/rb.log' },
+  });
+  assert.equal(rolledBack.code, 1);
+  assert.match(rolledBack.text, /冒烟失败，已退回 aaaaaaa/);
+
+  const rollbackFailed = toSmokeAutoUpdateFinish({
+    deployReason: 'aaaaaaa → bbbbbbb', current: A, log: '/tmp/a.log',
+    smoke: { action: 'rollback', reason: '核对员:400 invalid_json_schema(run 103)' },
+    rollback: { status: 2, log: '/tmp/rb.log', tail: 'bootout failed' },
+  });
+  assert.equal(rollbackFailed.code, 2);
+  assert.match(rollbackFailed.text, /保持停止/);
+
+  const infraAlert = toSmokeAutoUpdateFinish({
+    deployReason: 'aaaaaaa → bbbbbbb', current: A, log: '/tmp/a.log',
+    smoke: { action: 'alert', reason: '核对员:unexpected status 502 Bad Gateway(run 203)' },
+  });
+  assert.equal(infraAlert.code, 1);
+  assert.match(infraAlert.text, /冒烟未完成（临时故障），未回滚/);
 });

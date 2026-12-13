@@ -4,6 +4,8 @@
 //       + Mivo main 上 review-pr.yml 的 sha256(只比对,不写进任何地方)。
 
 import { LEGACY_PROFILE } from '../lib/repo-profile.mjs';
+import { ROLE_TEXT, toCheckVerdict } from '../lib/model-switch.mjs';
+import { toInfraFailure } from '../lib/verify.mjs';
 
 export const WF_PATH = LEGACY_PROFILE.paths.reviewWorkflow;
 // 三台机器在彼此 ~/.ssh/config 里用同一组别名;换版本只会经 ssh 连 Mini(--on 不是 mini 时)。
@@ -100,6 +102,99 @@ export function toCheckExit(decision) {
 export function toDeployArgs({ current, target, wf, recordDir, maxWaitMin }) {
   return ['--on', 'mini', '--old-skill', current, '--new-skill', target, '--old-wf', wf, '--new-wf', wf,
     '--stop', 'hold', '--max-wait-min', String(maxWaitMin), '--record-dir', recordDir];
+}
+
+// 冒烟失败回滚:按 deploy-tuple.mjs 的回滚用法把新旧 skill 对调,workflow 保持不变,用 hold 停点。
+export function toRollbackArgs({ current, target, wf, recordDir, maxWaitMin }) {
+  return toDeployArgs({ current: target, target: current, wf, recordDir, maxWaitMin });
+}
+
+// 06:00–07:00(Asia/Shanghai)维护窗口内服务器拒绝模型验证:算距离 07:00 结束后再多等 bufferMs 的毫秒数;窗口外返回 0。
+const SHANGHAI_HMS = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+});
+export function msUntilBusinessWindow(now = new Date(), { bufferMs = 5_000 } = {}) {
+  const date = now instanceof Date ? now : new Date(now);
+  const [hour, minute, second] = SHANGHAI_HMS.format(date).split(':').map(Number);
+  if (hour !== 6) return 0;
+  const msLeft = ((60 - minute) * 60 - second) * 1000 - date.getMilliseconds() + bufferMs;
+  return Math.max(0, msLeft);
+}
+
+// 单个角色的换版后冒烟归类:pass(通过) / format(格式类或答卷失败,触发整组回滚) / infra(临时故障,不回滚只报警)。
+// 临时故障复用 verify.mjs 的 toInfraFailure(超时、卡住、网关 5xx/断流、key/额度类);派发/等待/下载失败与维护窗口也算临时故障。
+export function classifySmokeItem({ role, model, effort, requestId, check = null, runId = null, error = null }) {
+  const base = { role, model, effort, runId: runId ?? null };
+  if (error) return { ...base, kind: 'infra', reason: String(error), warnings: [] };
+  const verdict = toCheckVerdict(check, { requestId, role, model, effort });
+  if (verdict.ok) return { ...base, kind: 'pass', reason: verdict.reason, warnings: verdict.warnings };
+  if (!check || typeof check !== 'object') {
+    return { ...base, kind: 'infra', reason: verdict.reason, warnings: verdict.warnings };
+  }
+  const mismatch = [['requestId', requestId], ['role', role], ['model', model], ['effort', effort]].some(([k, v]) => check[k] !== v);
+  if (mismatch) return { ...base, kind: 'infra', reason: verdict.reason, warnings: verdict.warnings };
+  const primary = check.keys?.primary;
+  const backup = check.keys?.backup;
+  if (!primary?.smoke && !backup?.smoke) {
+    const checkReason = String(check.reason ?? '');
+    const isInfra = /维护窗口|没有可用的模型网关凭据/.test(checkReason) || Boolean(toInfraFailure({ ok: false, error: checkReason }));
+    return { ...base, kind: isInfra ? 'infra' : 'format', reason: verdict.reason, warnings: verdict.warnings };
+  }
+  if (primary?.configured && primary?.smoke && !primary.smoke.ok) {
+    if (toInfraFailure(primary.smoke)) {
+      const backupFormatFail = Boolean(primary.smoke.keyFailure && backup?.configured && backup?.smoke && !backup.smoke.ok && !toInfraFailure(backup.smoke));
+      return { ...base, kind: backupFormatFail ? 'format' : 'infra', reason: verdict.reason, warnings: verdict.warnings };
+    }
+    return { ...base, kind: 'format', reason: verdict.reason, warnings: verdict.warnings };
+  }
+  if (!primary?.configured && backup?.configured && backup?.smoke && !backup.smoke.ok) {
+    return { ...base, kind: toInfraFailure(backup.smoke) ? 'infra' : 'format', reason: verdict.reason, warnings: verdict.warnings };
+  }
+  return { ...base, kind: 'infra', reason: verdict.reason, warnings: verdict.warnings };
+}
+
+function formatSmokeItem(item) {
+  const name = ROLE_TEXT[item.role] ?? item.role;
+  const runText = item.runId ? ` run ${item.runId}` : '';
+  return item.kind === 'pass' ? `${name}${runText}` : `${name}:${item.reason}${runText ? `(${runText.trim()})` : ''}`;
+}
+
+// 汇总全部角色的冒烟结果:任一 format → rollback;无 format 但有 infra(或空) → alert(绝不回滚);全通过 → pass。
+export function toSmokeDecision(items) {
+  const list = Array.isArray(items) ? items : [];
+  const failed = list.filter((i) => i.kind === 'format');
+  const infra = list.filter((i) => i.kind === 'infra');
+  if (failed.length) {
+    return { action: 'rollback', items: list, failed, infra, reason: failed.map(formatSmokeItem).join('；') };
+  }
+  if (infra.length || list.length === 0) {
+    return { action: 'alert', items: list, failed: [], infra, reason: infra.length ? infra.map(formatSmokeItem).join('；') : '没有冒烟结果' };
+  }
+  return { action: 'pass', items: list, failed: [], infra: [], reason: list.map(formatSmokeItem).join('、') };
+}
+
+// 换版 + 冒烟后的最终退出码与收尾文字。
+export function toSmokeAutoUpdateFinish({ deployReason, current, log, smoke, rollback = null, consumers = '' }) {
+  const withConsumers = (mainText) => (consumers.startsWith('issue 评估的发布')
+    ? `${consumers}\n${mainText}`
+    : [mainText, consumers].filter(Boolean).join('\n'));
+  if (smoke.action === 'pass') {
+    const detail = smoke.reason ? `（${smoke.reason}）` : '';
+    return { code: 0, text: withConsumers(`已整组换上 ${deployReason}，核对员冒烟通过${detail}。日志 ${log}`) };
+  }
+  if (smoke.action === 'alert') {
+    return { code: 1, text: withConsumers(`已整组换上 ${deployReason}，冒烟未完成（临时故障），未回滚（${smoke.reason}）。日志 ${log}`) };
+  }
+  if (rollback?.status === 0) {
+    const logs = rollback.log && rollback.log !== log ? `${log}；回滚日志 ${rollback.log}` : log;
+    return { code: 1, text: `换版本 ${deployReason} 冒烟失败，已退回 ${short(current)}（${smoke.reason}）。日志 ${logs}` };
+  }
+  const failLog = rollback?.log || log;
+  const tail = rollback?.tail ? `\n${rollback.tail}` : '';
+  if (rollback?.status === 2) {
+    return { code: 2, text: `换版本 ${deployReason} 冒烟失败，自动回滚到 ${short(current)} 失败且前置审查保持停止，要人工处理（${smoke.reason}）。日志 ${failLog}${tail}` };
+  }
+  return { code: 2, text: `换版本 ${deployReason} 冒烟失败，自动回滚到 ${short(current)} 未完成，要人工处理（${smoke.reason}）。日志 ${failLog}${tail}` };
 }
 
 // Cindy 定时任务「仅运行脚本」模式的收尾帧:stdout 只能有这一行。
