@@ -66,7 +66,7 @@ test('选择与模型:只核 P1/P2(P0 永不核),P1 优先;超出上限的不核
   assert.doesNotMatch(JSON.stringify(VERIFY_SCHEMA), /maxLength|minItems|maxItems/);
   assert.deepEqual(VERIFY_SCHEMA.properties.verdict.enum, ['confirmed', 'refuted', 'downgraded', 'unknown', 'rejected', 'pre-existing', 'out-of-scope', 'insufficient-evidence']);
   assert.deepEqual(VERIFY_SCHEMA.properties.status.enum, ['confirmed', 'rejected', 'pre-existing', 'out-of-scope', 'insufficient-evidence']);
-  assert.deepEqual(VERIFY_SCHEMA.required, ['verdict', 'evidence', 'note', 'severity']);
+  assert.deepEqual(VERIFY_SCHEMA.required, ['verdict', 'status', 'evidence', 'note', 'severity']);
   assert.deepEqual(VERIFY_SCHEMA.properties.severity.enum, ['P1', 'P2', 'P3', null]);
   const prompt = buildVerifyPrompt({ finding: { severity: 'P1', title: '空指针', path: 'a.ts', line: 3, trigger: 't', behavior: 'b', impact: 'i', evidence: [{ path: 'a.ts', line: 3 }] }, workdir: '/w' });
   assert.match(prompt, /## 核对任务/);
@@ -205,6 +205,29 @@ test('made-reachable 不得被核对员改判为既有或范围外', async () =>
     assert.equal(result.items[0].applied, null);
     assert.match(result.items[0].rejected, /made-reachable/);
   }
+});
+
+test('status 与 verdict 冲突:按核对失败记,finding 照常阻断;两者一致或只给一个时照旧', async () => {
+  const finding = { severity: 'P1', key: 'k', uid: 'u', path: 'src/a.ts', line: 1, title: '冲突' };
+  const run = (answer) => runVerification({ findings: [finding], config: CFG, ...same, remainingMs: () => 90 * MIN,
+    checkEvidence: () => ({ complete: true }), runOne: async () => ok(answer, 1) });
+  const evidence = [{ path: 'src/a.ts', line: 1 }];
+  for (const answer of [
+    { status: 'rejected', verdict: 'confirmed', evidence, note: '冲突', severity: null },
+    { status: 'out-of-scope', verdict: 'confirmed', evidence, note: '冲突', severity: null },
+    { status: 'pre-existing', verdict: 'refuted', evidence, note: '冲突', severity: null },
+    { status: 'confirmed', verdict: 'refuted', evidence, note: '冲突', severity: 'P1' },
+  ]) {
+    const result = await run(answer);
+    assert.equal(result.items[0].ok, false);
+    assert.equal(result.items[0].applied, null);
+    assert.match(result.items[0].error, /冲突/);
+    assert.deepEqual(applyVerification({ findings: [finding], verification: result }).findings.map((f) => f.uid), ['u']);
+  }
+  const consistent = await run({ status: 'rejected', verdict: 'refuted', evidence, note: '调用方已判空', severity: null });
+  assert.equal(consistent.items[0].applied, 'refuted');
+  const legacy = await run({ verdict: 'refuted', evidence, note: '调用方已判空', severity: null });
+  assert.equal(legacy.items[0].applied, 'refuted');
 });
 
 test('报告:核对员推翻/降级各单列一节(公开标题与证据/理由);#248 SC2 全部卡点被推翻/降级时照常写不阻断,不再请人工看一眼', () => {
