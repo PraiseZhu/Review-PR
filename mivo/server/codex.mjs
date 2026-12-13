@@ -287,7 +287,7 @@ export async function runCodex({ codexBin, workdir, prompt, schema, model, effor
   const failed = (extra) => ({ ...base, ok: false, stderrTail: toStderrTail(stderr, secrets), ...extra });
   if (timedOut) return failed({ answer: null, error: `审查超时(${Math.round(timeoutMs / 60000)} 分钟)` });
   if (idleKilled) return failed({ answer: null, error: `审查 ${Math.round(idleMs / 60000)} 分钟没有任何输出,判定卡住` });
-  if (exitCode !== 0) return failed({ answer, error: `codex exec 退出码 ${exitCode}:${tail(stderr) || tail(errorEvents) || '无错误输出'}` });
+  if (exitCode !== 0) return failed({ answer, error: `codex exec 退出码 ${exitCode}:${headText(finalError) || tail(stderr) || tail(errorEvents) || '无错误输出'}` });
   if (!answer) return failed({ answer: null, error: '模型没有交出可解析的最终答卷' });
   return { ...base, ok: true, answer, error: null };
 
@@ -296,4 +296,5 @@ export async function runCodex({ codexBin, workdir, prompt, schema, model, effor
   }
 }
 
+const headText = (text) => String(text ?? '').trim().split('\n').map((s) => s.trim()).filter(Boolean).join(' | ').slice(0, 400);
 const tail = (text) => String(text ?? '').trim().split('\n').slice(-3).join(' | ').slice(0, 400);
