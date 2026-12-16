@@ -33,9 +33,9 @@ import { fetchDiscussionIssueComments } from './lib.mjs';
 import { readFileSync } from 'node:fs';
 import { atomicWriteJson, fetchStaleRebase, fetchAllReviewThreads, fetchGraphqlConnection, fetchRestPages } from './lib.mjs';
 // [MIVO-PATCH identity-env]
-import { viewerLoginOverride, readReviewIdentity, isReviewIdentity } from './lib.mjs';
-// [MIVO-PATCH exempt-authors / slack-release / issue-comment-release / issue-binding / protected-signoff / ci-ignore / ui-evidence / self-review]
-import { countDiffLines, isSignoffExemptAuthor, selectDiscussionIssueReleases, latestIssueRelease, evaluateProtectedPathRelease, filterIgnoredCiContexts, ciMergeStateIgnoring, onlyOwnRequiredChecksPending, toMaintainerAuthorBlock, CI_ROLLUP_UNREADABLE_BLOCKER, isUiEvidenceRequired, uiEvidenceNeedsAdminLookup, isAdminPermission, declaresNoUiChange, isAutomatedViewerReview, selectStandingViewerHumanChangesRequest, selectSelfFindingsAtHead, selectOverruledAtHead, selectReviewerLatestVerdict } from './lib.mjs';
+import { viewerLoginOverride, readReviewIdentity, isReviewIdentity, reviewRecordActor } from './lib.mjs';
+// [MIVO-PATCH exempt-authors / slack-release / issue-comment-release / issue-binding / protected-signoff / ci-ignore / ui-evidence / self-review / team-admin-exempt]
+import { countDiffLines, isSignoffExemptAuthor, selectDiscussionIssueReleases, latestIssueRelease, evaluateProtectedPathRelease, filterIgnoredCiContexts, ciMergeStateIgnoring, onlyOwnRequiredChecksPending, toMaintainerAuthorBlock, CI_ROLLUP_UNREADABLE_BLOCKER, isUiEvidenceRequired, uiEvidenceNeedsAdminLookup, fetchRepoAuthorAdminPermission, declaresNoUiChange, isAutomatedViewerReview, selectStandingViewerHumanChangesRequest, selectSelfFindingsAtHead, selectOverruledAtHead, selectReviewerLatestVerdict } from './lib.mjs';
 import { filePatchHashesFromDiff, saveBotSettleSnapshot, toPreviousSettleForHead } from './lib.mjs'; // [MIVO-PATCH bot-settle-base-only]
 import { loadReviewState, reviewSelection } from './review-state.mjs';
 import { classifyBasePrLookup, applyGateBase } from './review-dependencies.mjs';
@@ -654,25 +654,37 @@ try {
     botAuthorAliases: prRules.botAuthorAliases, // [MIVO-PATCH bot-author-alias] 判断的是 PR 作者
   });
   const isSelfFixAuthor = SELF_FIX_AUTHORS.includes(authorLogin.toLowerCase());
+  // [MIVO-PATCH bot-author-alias] 别名 bot 作者按它代表的维护者查仓库权限(bot 自己查不到 collaborator 权限)。
+  const authorActor = reviewRecordActor({ author: meta.author });
+  const permissionLogin = approvalPolicy.authorActsAs ?? (authorActor.__typename ? authorActor : authorLogin);
+  // [MIVO-PATCH team-admin-exempt] maintainerSource=repo-admins 时，App 读 collaborators 列表只返回直接 admin，
+  // 经团队获得 admin 的作者不在列表内；单独查一次该作者对目标仓的权限：读到 admin 即给确认门豁免与界面证据门 admin 判据，
+  // 不改维护者集合、不给放行权；读取失败按非豁免处理，原因记在 signoff.authorAdminCheck 与 uiEvidenceAuthorAdmin。
+  let authorAdminCheck = null;
+  if (repoAdminSource && !approvalPolicy.authorIsMaintainer && authorLogin) {
+    authorAdminCheck = fetchRepoAuthorAdminPermission({ owner, repo, login: permissionLogin });
+  }
   // [MIVO-PATCH exempt-authors] 豁免名单只免审查前的维护者确认门;2026-10-21 起最终独立 Approve 由 approvalPolicy.authorIsMaintainer 豁免。
-  const authorSignoffExempt = approvalPolicy.authorIsMaintainer || isSignoffExemptAuthor(authorLogin, prRules);
+  const authorSignoffExempt = approvalPolicy.authorIsMaintainer
+    || isSignoffExemptAuthor(authorLogin, prRules)
+    || (repoAdminSource && authorAdminCheck?.verified === true && authorAdminCheck.admin === true);
   // [MIVO-PATCH ui-evidence] 改界面不等维护者确认,改为要求附界面证据:按 requireUiEvidence 缺证据进格式门(打回补证据)。
   const uiEvidenceDeclaredNotApplicable = declaresNoUiChange(body);
   // requireUiEvidence=non-admin:只在真缺证据时读一次作者的仓库权限;读不到按不是 admin(要证据),原因写进 uiEvidenceAuthorAdmin。
   let uiEvidenceAuthorAdmin = null;
-  // [MIVO-PATCH bot-author-alias] 别名 bot 作者按它代表的维护者查仓库权限(bot 自己查不到 collaborator 权限)。
-  const permissionLogin = approvalPolicy.authorActsAs ?? authorLogin;
   if (uiEvidenceMissing && !uiEvidenceDeclaredNotApplicable && permissionLogin && uiEvidenceNeedsAdminLookup(prRules)) {
     if (repoAdminSource) {
-      uiEvidenceAuthorAdmin = { verified: !maintainerAuthority.permissionReadError, admin: approvalPolicy.authorIsMaintainer,
-        ...(maintainerAuthority.permissionReadError ? { error: maintainerAuthority.permissionReadError } : {}) };
-    } else {
-      const r = gh(['api', '--method', 'GET', `repos/${slug}/collaborators/${encodeURIComponent(permissionLogin)}/permission`], { allowFail: true, timeoutMs: 20_000 });
-      try {
-        uiEvidenceAuthorAdmin = r.ok !== false ? { verified: true, admin: isAdminPermission(JSON.parse(r.stdout)) } : { verified: false, admin: false, error: String(r.stderr ?? '').slice(0, 200) };
-      } catch (error) {
-        uiEvidenceAuthorAdmin = { verified: false, admin: false, error: String(error?.message ?? error).slice(0, 200) };
+      if (approvalPolicy.authorIsMaintainer) {
+        uiEvidenceAuthorAdmin = { verified: !maintainerAuthority.permissionReadError, admin: true,
+          ...(maintainerAuthority.permissionReadError ? { error: maintainerAuthority.permissionReadError } : {}) };
+      } else if (authorAdminCheck) {
+        uiEvidenceAuthorAdmin = authorAdminCheck;
+      } else {
+        uiEvidenceAuthorAdmin = { verified: !maintainerAuthority.permissionReadError, admin: false,
+          ...(maintainerAuthority.permissionReadError ? { error: maintainerAuthority.permissionReadError } : {}) };
       }
+    } else {
+      uiEvidenceAuthorAdmin = fetchRepoAuthorAdminPermission({ owner, repo, login: permissionLogin });
     }
   }
   const uiEvidenceRequired = isUiEvidenceRequired({ uiEvidenceMissing, authorExempt: authorSignoffExempt,
@@ -1159,6 +1171,7 @@ try {
     },
     untrustedReleaseMarks,
     authorExempt: authorSignoffExempt,
+    ...(authorAdminCheck ? { authorAdminCheck } : {}),
     slackRelease,
     issueCommentRelease,
     heldIssue: earlyDiscussionIssue

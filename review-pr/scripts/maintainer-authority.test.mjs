@@ -1,16 +1,27 @@
 #!/usr/bin/env node
 // maintainer-authority.test.mjs — CODEOWNERS 根 Team、成员分页、digest 与快照安全回归。
 
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { spawnSync } from 'node:child_process';
 import {
   parseMaintainerTeamFromCodeowners,
   fetchMaintainerAuthority as fetchMaintainerAuthorityWithConfig,
+  fetchRepoAuthorAdminPermission,
   computeMaintainerAuthorityDigest,
   validateMaintainerAuthoritySnapshot,
   evaluateMaintainerApprovalPolicy,
   evaluateApprovalExemption,
+  evaluateMaintainerReview,
+  selectDiscussionIssueReleases,
   normalizeMaintainerAllowlist,
   MAINTAINER_AUTHORITY_VERSION,
+  MAINTAINER_SOURCE_REPO_ADMINS,
 } from './lib.mjs';
+import { createPrWriteGuard } from './pr-write-guard.mjs';
+import { decideGate } from '../../mivo/lib/gates.mjs';
 
 let failed = 0;
 function check(name, condition, detail = '') {
@@ -464,6 +475,287 @@ check('补充白名单来源可审计',
 check('selfFix/static rules 不提供 exemption', !evaluateApprovalExemption({
   authorLogin: 'magiclizi', authority: snapshot, rules: { selfFixAuthors: ['magiclizi'] },
 }).exempt);
+
+// ── [MIVO-PATCH team-admin-exempt] repo-admins 下经团队获得 admin 的作者免维护者确认门与界面证据门（PraiseZhu/Review-PR#300）──
+{
+  const permCalls = [];
+  const adminRes = fetchRepoAuthorAdminPermission({
+    owner: 'Acme', repo: 'Widget', login: 'TeamAdmin',
+    ghFn: (args) => {
+      permCalls.push(args);
+      return ok({ permission: 'admin', role_name: 'admin', user: { login: 'TeamAdmin', type: 'User', permissions: { admin: true } } });
+    },
+  });
+  eq('单作者权限：真人 admin 判 true', adminRes, { verified: true, admin: true });
+  eq('单作者权限：调用 collaborators/<login>/permission', permCalls[0],
+    ['api', '--method', 'GET', 'repos/Acme/Widget/collaborators/teamadmin/permission']);
+
+  eq('单作者权限：write 判 false', fetchRepoAuthorAdminPermission({
+    owner: 'Acme', repo: 'Widget', login: 'regularuser',
+    ghFn: () => ok({ permission: 'write', role_name: 'write', user: { login: 'regularuser', type: 'User', permissions: { admin: false } } }),
+  }), { verified: true, admin: false });
+
+  eq('单作者权限：返回 Bot 类型不判 admin', fetchRepoAuthorAdminPermission({
+    owner: 'Acme', repo: 'Widget', login: 'svcaccount',
+    ghFn: () => ok({ permission: 'admin', role_name: 'admin', user: { login: 'svcaccount', type: 'Bot', permissions: { admin: true } } }),
+  }), { verified: true, admin: false });
+
+  let botCalled = false;
+  const botRes = fetchRepoAuthorAdminPermission({
+    owner: 'Acme', repo: 'Widget', login: 'automation[bot]',
+    ghFn: () => { botCalled = true; return ok({ permission: 'admin' }); },
+  });
+  check('单作者权限：bot 登录名不查接口且不判 admin', !botCalled && !botRes.verified && !botRes.admin && /bot 账号/.test(botRes.error));
+
+  const failRes = fetchRepoAuthorAdminPermission({
+    owner: 'Acme', repo: 'Widget', login: 'teamadmin',
+    ghFn: () => bad('HTTP 403 Forbidden'),
+  });
+  check('单作者权限：gh 失败按非 admin 并带原因', !failRes.verified && !failRes.admin && /HTTP 403 Forbidden/.test(failRes.error));
+
+  const throwRes = fetchRepoAuthorAdminPermission({
+    owner: 'Acme', repo: 'Widget', login: 'teamadmin',
+    ghFn: () => { throw new Error('network timeout'); },
+  });
+  check('单作者权限：抛错按非 admin 并带原因', !throwRes.verified && !throwRes.admin && /network timeout/.test(throwRes.error));
+
+  const badJsonRes = fetchRepoAuthorAdminPermission({
+    owner: 'Acme', repo: 'Widget', login: 'teamadmin',
+    ghFn: () => ({ ok: true, stdout: '{invalid', stderr: '', status: 0 }),
+  });
+  check('单作者权限：非法 JSON 按非 admin 并带原因', !badJsonRes.verified && !badJsonRes.admin && Boolean(badJsonRes.error));
+
+  // SC1 / SC2 / SC3 / SC4: 真实跑 context.mjs + decideGate + pr-write-guard + signoff-hold --signoff-mode notice
+  const dir = mkdtempSync(join(tmpdir(), 'team-admin-exempt-test-'));
+  try {
+    const repoRoot = join(dir, 'repo');
+    mkdirSync(repoRoot);
+    for (const args of [['init', '--quiet'], ['remote', 'add', 'origin', 'https://github.com/o/r.git']]) {
+      const init = spawnSync('git', args, { cwd: repoRoot, encoding: 'utf8', windowsHide: true });
+      check(`git ${args[0]} 成功`, init.status === 0, init.stderr);
+    }
+    const fixtureFile = join(dir, 'fixture.json');
+    const mockFile = join(dir, 'mock.mjs');
+    writeFileSync(mockFile, `import { readFileSync } from 'node:fs';
+import childProcess from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+const original = childProcess.spawnSync;
+childProcess.spawnSync = (command, args, options) => {
+  if (command !== 'gh') return original(command, args, options);
+  const f = JSON.parse(readFileSync(process.env.TEAM_ADMIN_FIXTURE, 'utf8'));
+  const done = (value) => ({ status: 0, signal: null, stdout: typeof value === 'string' ? value : JSON.stringify(value), stderr: '' });
+  const fail = (message) => ({ status: 1, signal: null, stdout: '', stderr: message });
+  if (args[0] === 'pr' && args[1] === 'diff') return done(f.diff);
+  if (args[0] === 'pr' && args[1] === 'view') {
+    const fields = args[args.indexOf('--json') + 1];
+    if (fields === 'statusCheckRollup') return done({ statusCheckRollup: [] });
+    return done(f.meta);
+  }
+  if (args[0] === 'api' && args[1] === 'graphql') {
+    const query = JSON.parse(options.input).query;
+    if (query.includes('reviewThreads(')) return done({ data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } } });
+    if (query.includes('defaultBranchRef') && !query.includes('pullRequest(')) return done({ data: { repository: { defaultBranchRef: { name: 'main' } } } });
+    return done({ data: { viewer: { login: 'directadmin' }, repository: { defaultBranchRef: { name: 'main' }, pullRequest: { id: 'PR_fixture' } } } });
+  }
+  if (args[0] === 'api' && args[1] === 'user') return done('directadmin\\n');
+  if (args[0] === 'issue' && args[1] === 'create') return done('https://github.com/o/r/issues/88\\n');
+  if (args[0] === 'issue' && args[1] === 'comment') return done('');
+  if (args[0] === 'issue' && args[1] === 'close') return done('');
+  if (args[0] === 'pr' && args[1] === 'comment') return done('');
+  const endpoint = args.find((arg) => typeof arg === 'string' && arg.startsWith('repos/'));
+  if (args[0] === 'api' && endpoint) {
+    if (endpoint.endsWith('/files')) return done([f.files.map((item) => ({ filename: item.path, ...item }))]);
+    if (endpoint.endsWith('/reviews') || endpoint.endsWith('/comments')) return done([[]]);
+    if (endpoint.endsWith('/commits')) return done([[{ sha: f.meta.headRefOid, commit: { committer: { date: '2026-12-16T00:00:00Z' }, message: 'fix: ui' } }]]);
+    if (endpoint === 'repos/o/r/commits/main') return done({ sha: f.meta.baseRefOid });
+    if (endpoint === 'repos/o/r/collaborators') return done([[{ login: 'directadmin', type: 'User', permissions: { admin: true } }]]);
+    if (endpoint.includes('/collaborators/') && endpoint.endsWith('/permission')) {
+      const login = decodeURIComponent(endpoint.split('/collaborators/')[1].split('/permission')[0]).toLowerCase();
+      const resp = f.permissions?.[login];
+      if (!resp) return fail('HTTP 404 Not Found');
+      return resp.ok === false ? fail(resp.stderr || 'HTTP 403 Forbidden') : done(resp.body);
+    }
+    if (endpoint.includes('/actions/runs?')) return done({ workflow_runs: [] });
+    if (endpoint.includes('/compare/')) return done({ behind_by: 0, merge_base_commit: { commit: { committer: { date: '2026-12-16T00:00:00Z' } } } });
+  }
+  throw new Error('Unexpected gh call: ' + JSON.stringify(args));
+};
+syncBuiltinESMExports();
+`);
+    const rulesFile = fileURLToPath(new URL('../config/repos/xindong__cindy-mivo-plugin/pr-rules.json', import.meta.url));
+    const baseEnv = {
+      ...process.env,
+      REVIEW_PR_REPO_ROOT: repoRoot,
+      REVIEW_PR_STATE_DIR: join(dir, 'state'),
+      REVIEW_PR_RULES_FILE: rulesFile,
+      NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${pathToFileURL(mockFile).href}`].filter(Boolean).join(' '),
+      TEAM_ADMIN_FIXTURE: fixtureFile,
+    };
+    const stateOut = spawnSync(process.execPath, ['--input-type=module', '-e',
+      `import { STATE_DIR } from ${JSON.stringify(new URL('./lib.mjs', import.meta.url).href)}; process.stdout.write(STATE_DIR);`],
+    { cwd: repoRoot, env: baseEnv, encoding: 'utf8', windowsHide: true });
+    check('解析测试 STATE_DIR 成功', stateOut.status === 0, stateOut.stderr);
+    const stateDir = stateOut.stdout;
+    const headSha = 'a'.repeat(40);
+    const baseSha = 'b'.repeat(40);
+    const lockToken = 'team-admin-fixture-lock';
+    const repoAdminAuthority = {
+      version: MAINTAINER_AUTHORITY_VERSION,
+      repository: 'o/r',
+      source: MAINTAINER_SOURCE_REPO_ADMINS,
+      fetchedAt: '2026-12-16T00:00:00.000Z',
+      base: { ref: 'main', sha: baseSha },
+      codeowners: { path: null, teamHandle: null },
+      teamMembers: [], teamMemberCount: 0,
+      allowlistedMembers: [], allowlistedMemberCount: 0,
+      members: ['directadmin'], memberCount: 1,
+      runToken: lockToken,
+    };
+    repoAdminAuthority.digest = computeMaintainerAuthorityDigest(repoAdminAuthority);
+    writeFileSync(join(stateDir, 'lock.json'), JSON.stringify({ token: lockToken }));
+    writeFileSync(join(stateDir, `maintainer-authority-${lockToken}.json`), JSON.stringify(repoAdminAuthority));
+
+    const uiFile = 'modules/canvas/src/workspace/editor/Toolbar.tsx';
+    const uiDiff = `diff --git a/${uiFile} b/${uiFile}\n--- a/${uiFile}\n+++ b/${uiFile}\n@@ -1 +1 @@\n-old\n+new\n`;
+    const runContextFor = (author, permissions) => {
+      writeFileSync(fixtureFile, JSON.stringify({
+        diff: uiDiff,
+        files: [{ path: uiFile, additions: 1, deletions: 1 }],
+        permissions,
+        meta: {
+          number: 42, title: 'fix: adjust toolbar spacing',
+          body: '## 改动与效果\n调整按钮间距\n\n## 验证\n单测通过\n\n## 风险与回滚\n低风险，可 revert',
+          state: 'OPEN', isDraft: false, mergedAt: null, createdAt: '2026-12-16T00:00:00Z',
+          headRefName: 'fix/toolbar', headRefOid: headSha, baseRefName: 'main', baseRefOid: baseSha,
+          isCrossRepository: false, author: { login: author }, labels: [],
+          mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', reviewDecision: 'REVIEW_REQUIRED',
+          url: 'https://github.com/o/r/pull/42',
+        },
+      }));
+      const res = spawnSync(process.execPath, [fileURLToPath(new URL('./context.mjs', import.meta.url)), '42', '--lock-token', lockToken],
+        { cwd: repoRoot, env: baseEnv, encoding: 'utf8', windowsHide: true });
+      check(`context.mjs(${author}) 退出码 0`, res.status === 0, res.stdout + res.stderr);
+      return JSON.parse(res.stdout);
+    };
+
+    // SC1 + SC2: 经团队获得 admin 的作者（不在 admin 列表内，单独查权限为 admin）
+    const teamAdminCtx = runContextFor('teamadmin', {
+      teamadmin: { ok: true, body: { permission: 'admin', role_name: 'admin', user: { login: 'teamadmin', type: 'User', permissions: { admin: true } } } },
+    });
+    check('SC1: 经团队 admin 作者不进入维护者集合', teamAdminCtx.approvalPolicy.authorIsMaintainer === false);
+    check('SC1: 经团队 admin 作者确认门判为豁免', teamAdminCtx.signoff.authorExempt === true);
+    eq('SC1: 记明单独查权限通过', teamAdminCtx.signoff.authorAdminCheck, { verified: true, admin: true });
+    check('SC1: 确认门不阻断且不挂 awaiting-discussion', teamAdminCtx.signoff.blocking === false && teamAdminCtx.signoff.labels.desired === false);
+    const teamAdminDecision = decideGate(teamAdminCtx);
+    check('SC1: 判门不拦 PR（stage=review）', teamAdminDecision.stage === 'review', JSON.stringify(teamAdminDecision));
+    eq('SC1: 判门动作仅为通知型确认 issue', teamAdminDecision.actions,
+      [{ script: 'signoff-hold', mode: 'full', kind: 'product', issueMode: 'notice' }]);
+
+    // 真实跑 signoff-hold.mjs --signoff-mode notice：经 pr-write-guard 校验放行，自动创建并关闭通知 issue，不打 awaiting-discussion
+    const noticePayload = join(dir, 'notice-payload.json');
+    writeFileSync(noticePayload, JSON.stringify({
+      issueTitle: '维护者确认 · PR #42（产品 / UI 变更）',
+      issueBody: '变更摘要：调整按钮间距',
+      commentBody: '本次改动已自动发通知 issue：{{ISSUE_URL}}',
+    }));
+    const holdRes = spawnSync(process.execPath, [
+      fileURLToPath(new URL('./signoff-hold.mjs', import.meta.url)),
+      '42', '--kind', 'product', '--signoff-mode', 'notice', '--payload-file', noticePayload,
+      '--lock-token', lockToken, '--expected-head', headSha, '--expected-authority-digest', repoAdminAuthority.digest,
+    ], { cwd: repoRoot, env: baseEnv, encoding: 'utf8', windowsHide: true });
+    check('SC1: signoff-hold --signoff-mode notice 成功执行', holdRes.status === 0, holdRes.stdout + holdRes.stderr);
+    const holdOut = JSON.parse(holdRes.stdout);
+    check('SC1: 通知型 issue 创建并自动关闭且不挂标签',
+      holdOut.ok === true && holdOut.notice === true && holdOut.issueCreated === true && holdOut.commented === true && holdOut.issueClosed === true && holdOut.labels === undefined,
+      holdRes.stdout);
+
+    // pr-write-guard: 经团队 admin 的作者拒绝普通 hold，允许 signoff-notice
+    const makeGuard = (purpose, author, permResponse) => createPrWriteGuard(
+      { owner: 'o', repo: 'r', pr: 42, lockToken, expectedHead: headSha, expectedAuthorityDigest: repoAdminAuthority.digest, purpose },
+      {
+        assertActiveReviewLock: () => {},
+        fetchMaintainerAuthority: () => repoAdminAuthority,
+        gh: (args) => {
+          if (args[0] === 'api' && args[1] === 'user') return { ok: true, stdout: 'directadmin\n', stderr: '' };
+          if (args.some((a) => typeof a === 'string' && a.endsWith('/permission'))) return permResponse;
+          return { ok: true, stdout: '', stderr: '' };
+        },
+        ghJson: () => ({ state: 'OPEN', isDraft: false, headRefOid: headSha, author: { login: author }, updatedAt: '2026-12-16T00:00:00Z' }),
+        recordSelfWrite: () => {},
+      },
+    );
+    throws('SC1: pr-write-guard 拒绝经团队 admin 的普通 hold', () => makeGuard(
+      'hold', 'teamadmin', ok({ permission: 'admin', role_name: 'admin', user: { login: 'teamadmin', type: 'User' } }),
+    )(['issue', 'create']), /仓库 admin 作者免前置确认门/);
+
+    // SC2: 同一经团队 admin 作者改界面且缺截图，界面证据门按 admin 判不打回
+    check('SC2: 经团队 admin 缺界面截图时 uiEvidenceMissing=true 但不打回',
+      teamAdminCtx.format.uiEvidenceMissing === true && teamAdminCtx.format.uiEvidenceRequired === false && teamAdminCtx.format.formatPass === true);
+    eq('SC2: uiEvidenceAuthorAdmin 记为 admin', teamAdminCtx.format.uiEvidenceAuthorAdmin, { verified: true, admin: true });
+
+    // 对照：普通非 admin 作者改同一界面，确认门拦且界面证据门打回
+    const regularCtx = runContextFor('regularuser', {
+      regularuser: { ok: true, body: { permission: 'write', role_name: 'write', user: { login: 'regularuser', type: 'User', permissions: { admin: false } } } },
+    });
+    check('对照 SC1/SC2: 普通非 admin 作者确认门阻断且缺截图打回',
+      regularCtx.signoff.authorExempt === false && regularCtx.signoff.blocking === true &&
+      regularCtx.format.uiEvidenceRequired === true && regularCtx.format.formatPass === false);
+
+    // SC3: 放行权不变——经团队 admin 在别人的确认 issue 评「同意放行」或 Approve，都不算维护者放行
+    const otherPrRelease = selectDiscussionIssueReleases({
+      issue: {
+        title: '维护者确认 · PR #99',
+        body: '关联 PR:#99\n\n<!-- review-pr:signoff-mode=normal -->',
+        comments: [{ author: { login: 'teamadmin', type: 'User' }, body: '同意放行', createdAt: '2026-12-16T01:00:00Z' }],
+      },
+      pr: 99, maintainers: repoAdminAuthority.members, authorLogin: 'regularuser',
+      syncBots: ['github-actions[bot]'], slackEnabled: true, commentEnabled: true,
+      prCreatedAt: '2026-12-16T00:00:00Z', repoAdminSource: true,
+    });
+    check('SC3: 经团队 admin 在别人确认 issue 评论「同意放行」不算放行', otherPrRelease.issueCommentRelease === null);
+    const otherPrReview = evaluateMaintainerReview({
+      reviews: [{ author: { login: 'teamadmin', __typename: 'User' }, state: 'APPROVED', submittedAt: '2026-12-16T01:00:00Z', body: '' }],
+      maintainers: repoAdminAuthority.members, latestCommitDate: '2026-12-16T00:00:00Z', authorLogin: 'regularuser',
+    });
+    check('SC3: 经团队 admin 在别人 PR Approve 不算维护者放行', otherPrReview.released === null);
+    check('SC3: 经团队 admin viewer 仍非维护者', evaluateMaintainerApprovalPolicy({
+      authorLogin: 'regularuser', viewerLogin: 'teamadmin', authority: repoAdminAuthority,
+    }).viewerIsMaintainer === false);
+    const directRelease = selectDiscussionIssueReleases({
+      issue: {
+        title: '维护者确认 · PR #99',
+        body: '关联 PR:#99\n\n<!-- review-pr:signoff-mode=normal -->',
+        comments: [{ author: { login: 'directadmin', type: 'User' }, body: '同意放行', createdAt: '2026-12-16T01:00:00Z' }],
+      },
+      pr: 99, maintainers: repoAdminAuthority.members, authorLogin: 'regularuser',
+      syncBots: ['github-actions[bot]'], slackEnabled: true, commentEnabled: true,
+      prCreatedAt: '2026-12-16T00:00:00Z', repoAdminSource: true,
+    });
+    check('SC3 对照: 维护者集合内的直接 admin 评论「同意放行」照常生效', directRelease.issueCommentRelease?.by === 'directadmin');
+
+    // SC4: 单独读作者权限失败时按非豁免、非 admin 处理，记录写明原因
+    const failedPermCtx = runContextFor('teamadmin', {
+      teamadmin: { ok: false, stderr: 'HTTP 403 Forbidden: resource not accessible' },
+    });
+    check('SC4: 读权限失败按非豁免处理并阻断确认门',
+      failedPermCtx.signoff.authorExempt === false && failedPermCtx.signoff.blocking === true && failedPermCtx.signoff.labels.desired === true);
+    check('SC4: signoff.authorAdminCheck 记明失败原因',
+      failedPermCtx.signoff.authorAdminCheck?.verified === false &&
+      failedPermCtx.signoff.authorAdminCheck?.admin === false &&
+      /HTTP 403 Forbidden/.test(failedPermCtx.signoff.authorAdminCheck?.error ?? ''));
+    check('SC4: format.uiEvidenceAuthorAdmin 记明失败原因且界面证据门不放行',
+      failedPermCtx.format.uiEvidenceAuthorAdmin?.verified === false &&
+      failedPermCtx.format.uiEvidenceAuthorAdmin?.admin === false &&
+      /HTTP 403 Forbidden/.test(failedPermCtx.format.uiEvidenceAuthorAdmin?.error ?? '') &&
+      failedPermCtx.format.uiEvidenceRequired === true);
+    check('SC4: 读权限失败时判门拦在 maintainer-signoff', decideGate(failedPermCtx).outcome === 'maintainer-signoff');
+    throws('SC4: pr-write-guard 读权限失败时拒绝 signoff-notice', () => makeGuard(
+      'signoff-notice', 'teamadmin', bad('HTTP 403 Forbidden'),
+    )(['issue', 'create']), /非豁免作者不发通知 issue/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 if (failed > 0) {
   console.error(`\n${failed} 个用例失败`);
