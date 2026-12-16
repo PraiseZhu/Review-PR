@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // maintainer-authority.test.mjs — CODEOWNERS 根 Team、成员分页、digest 与快照安全回归。
 
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -22,6 +22,7 @@ import {
 } from './lib.mjs';
 import { createPrWriteGuard } from './pr-write-guard.mjs';
 import { decideGate } from '../../mivo/lib/gates.mjs';
+import { toOutcomeWake } from '../../mivo/lib/admission.mjs';
 
 let failed = 0;
 function check(name, condition, detail = '') {
@@ -536,7 +537,7 @@ check('selfFix/static rules 不提供 exemption', !evaluateApprovalExemption({
     }
     const fixtureFile = join(dir, 'fixture.json');
     const mockFile = join(dir, 'mock.mjs');
-    writeFileSync(mockFile, `import { readFileSync } from 'node:fs';
+    writeFileSync(mockFile, `import { readFileSync, writeFileSync } from 'node:fs';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 const original = childProcess.spawnSync;
@@ -564,8 +565,32 @@ childProcess.spawnSync = (command, args, options) => {
   if (args[0] === 'pr' && args[1] === 'comment') return done('');
   const endpoint = args.find((arg) => typeof arg === 'string' && arg.startsWith('repos/'));
   if (args[0] === 'api' && endpoint) {
+    const methodAt = args.indexOf('--method');
+    const method = methodAt >= 0 ? String(args[methodAt + 1]).toUpperCase() : 'GET';
     if (endpoint.endsWith('/files')) return done([f.files.map((item) => ({ filename: item.path, ...item }))]);
-    if (endpoint.endsWith('/reviews') || endpoint.endsWith('/comments')) return done([[]]);
+    if (endpoint.endsWith('/reviews') && method === 'POST') {
+      const payload = JSON.parse(options?.input ?? '{}');
+      const created = {
+        id: 902,
+        state: payload.event === 'APPROVE' ? 'APPROVED' : String(payload.event ?? 'COMMENTED'),
+        commit_id: payload.commit_id ?? f.meta.headRefOid,
+        submitted_at: '2026-12-16T02:00:00Z',
+        user: { login: f.viewer ?? 'praisebuild[bot]', type: 'Bot' },
+        body: payload.body ?? '',
+        html_url: 'https://github.com/o/r/pull/42#pullrequestreview-902',
+      };
+      f.reviews = [...(f.reviews ?? []), created];
+      writeFileSync(process.env.TEAM_ADMIN_FIXTURE, JSON.stringify(f));
+      return done(created);
+    }
+    if (endpoint.includes('/reviews/') && endpoint.endsWith('/dismissals') && method === 'PUT') {
+      const reviewId = Number(endpoint.split('/reviews/')[1].split('/dismissals')[0]);
+      f.reviews = (f.reviews ?? []).map((rev) => (rev.id === reviewId ? { ...rev, state: 'DISMISSED' } : rev));
+      writeFileSync(process.env.TEAM_ADMIN_FIXTURE, JSON.stringify(f));
+      return done({ id: reviewId, state: 'DISMISSED' });
+    }
+    if (endpoint.endsWith('/reviews')) return done([f.reviews ?? []]);
+    if (endpoint.endsWith('/comments')) return done([[]]);
     if (endpoint.endsWith('/commits')) return done([[{ sha: f.meta.headRefOid, commit: { committer: { date: '2026-12-16T00:00:00Z' }, message: 'fix: ui' } }]]);
     if (endpoint === 'repos/o/r/commits/main') return done({ sha: f.meta.baseRefOid });
     if (endpoint === 'repos/o/r/collaborators') return done([[{ login: 'directadmin', type: 'User', permissions: { admin: true } }]]);
@@ -752,6 +777,82 @@ syncBuiltinESMExports();
     throws('SC4: pr-write-guard 读权限失败时拒绝 signoff-notice', () => makeGuard(
       'signoff-notice', 'teamadmin', bad('HTTP 403 Forbidden'),
     )(['issue', 'create']), /非豁免作者不发通知 issue/);
+
+    // SC8: 已被误拦的 PR（审查机此前因「缺界面证据」发了 CHANGES_REQUESTED），换版后下一轮审查判作者为 admin，
+    // 格式门放行、自解死锁放行送审，审查通过后改判 APPROVED（或自撤这条 CHANGES_REQUESTED），不再挡合并。
+    const staleFormatReview = {
+      id: 901,
+      user: { login: 'praisebuild[bot]', type: 'Bot' },
+      state: 'CHANGES_REQUESTED',
+      commit_id: headSha,
+      submitted_at: '2026-12-16T00:05:00Z',
+      body: `<!-- review-pr:gate-review kind=format head=${headSha} -->\n\n缺界面证据：请补充改动后的截图`,
+    };
+    const appViewerEnv = { ...baseEnv, REVIEW_PR_VIEWER_LOGIN: 'praisebuild[bot]' };
+    const writeBlockedFixture = () => writeFileSync(fixtureFile, JSON.stringify({
+      viewer: 'praisebuild[bot]',
+      diff: uiDiff,
+      files: [{ path: uiFile, additions: 1, deletions: 1 }],
+      reviews: [staleFormatReview],
+      permissions: {
+        teamadmin: { ok: true, body: { permission: 'admin', role_name: 'admin', user: { login: 'teamadmin', type: 'User', permissions: { admin: true } } } },
+      },
+      meta: {
+        number: 42, title: 'fix: adjust toolbar spacing',
+        body: '## 改动与效果\n调整按钮间距\n\n## 验证\n单测通过\n\n## 风险与回滚\n低风险，可 revert',
+        state: 'OPEN', isDraft: false, mergedAt: null, createdAt: '2026-12-16T00:00:00Z',
+        headRefName: 'fix/toolbar', headRefOid: headSha, baseRefName: 'main', baseRefOid: baseSha,
+        isCrossRepository: false, author: { login: 'teamadmin' }, labels: [],
+        mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED', reviewDecision: 'CHANGES_REQUESTED',
+        url: 'https://github.com/o/r/pull/42',
+      },
+    }));
+    writeBlockedFixture();
+    const sc8CtxRes = spawnSync(process.execPath, [fileURLToPath(new URL('./context.mjs', import.meta.url)), '42', '--lock-token', lockToken],
+      { cwd: repoRoot, env: appViewerEnv, encoding: 'utf8', windowsHide: true });
+    check('SC8: 已被误拦 PR 重跑 context 退出码 0', sc8CtxRes.status === 0, sc8CtxRes.stdout + sc8CtxRes.stderr);
+    const sc8Ctx = JSON.parse(sc8CtxRes.stdout);
+    check('SC8: 换版后格式门不再因缺截图打回', sc8Ctx.format.uiEvidenceRequired === false && sc8Ctx.format.formatPass === true);
+    check('SC8: 审查机此前发的格式门 CR 判为 self-resolvable、可进重审',
+      sc8Ctx.gate.selfBlockedResolvable === true && sc8Ctx.gate.blockClass === 'self-resolvable' && sc8Ctx.gate.gatePass === true && sc8Ctx.auto.action === 'review');
+    const sc8Decision = decideGate(sc8Ctx);
+    check('SC8: 判门直接放行送审，不挂 ui-evidence 挂起门，不再发 request-changes',
+      sc8Decision.stage === 'review' && !sc8Decision.pendingGates && !sc8Decision.actions.some((a) => a.script === 'request-changes'),
+      JSON.stringify(sc8Decision));
+
+    // 路径 A（审查机默认发布路径）：approve-reviewed-pr --review-clean 以 APPROVED 覆盖先前的格式门 CHANGES_REQUESTED
+    const approveRes = spawnSync(process.execPath, [
+      fileURLToPath(new URL('./approve-reviewed-pr.mjs', import.meta.url)),
+      '42', '--review-clean', '--lock-token', lockToken,
+      '--expected-head', headSha, '--expected-authority-digest', repoAdminAuthority.digest,
+    ], { cwd: repoRoot, env: appViewerEnv, encoding: 'utf8', windowsHide: true });
+    check('SC8: approve-reviewed-pr 改判 APPROVED 覆盖误拦 CR 退出码 0', approveRes.status === 0, approveRes.stdout + approveRes.stderr);
+    const approveOut = JSON.parse(approveRes.stdout);
+    check('SC8: 已提交 APPROVED 且回执核验通过', approveOut.approved === true && approveOut.approval?.status === 'verified', approveRes.stdout);
+
+    // 路径 B（自撤审查路径）：dismiss-own-review --review-clean 直接撤掉这条格式门 CHANGES_REQUESTED (#901)
+    writeBlockedFixture();
+    const dismissRes = spawnSync(process.execPath, [
+      fileURLToPath(new URL('./dismiss-own-review.mjs', import.meta.url)),
+      '42', '--review-clean', '--lock-token', lockToken,
+      '--expected-head', headSha, '--expected-authority-digest', repoAdminAuthority.digest,
+    ], { cwd: repoRoot, env: appViewerEnv, encoding: 'utf8', windowsHide: true });
+    check('SC8: dismiss-own-review 自撤误拦 CR 退出码 0', dismissRes.status === 0, dismissRes.stdout + dismissRes.stderr);
+    const dismissOut = JSON.parse(dismissRes.stdout);
+    check('SC8: 成功撤掉误拦的 review #901',
+      dismissOut.ok === true && JSON.stringify(dismissOut.dismissed) === '[901]' && dismissOut.dismissedCount === 1 && dismissOut.errors.length === 0,
+      dismissRes.stdout);
+
+    // Mini 上线一次性唤醒：此前停在 format / maintainer-signoff 的 PR 会被标 retry 一次，进入换版后的下一轮审查
+    const wakeOut = toOutcomeWake({
+      roundState: { prs: { 42: { outcome: 'format' }, 43: { outcome: 'maintainer-signoff' }, 44: { outcome: 'review-only' } } },
+      alreadyDone: false,
+      outcomes: ['format', 'maintainer-signoff'],
+    });
+    eq('SC8: 一次性唤醒标记唤醒 format 与 maintainer-signoff，不动其它 outcome', wakeOut.wake, [42, 43]);
+    check('SC8: round.mjs 已登记 team-admin-exempt-wake.json 一次性唤醒',
+      readFileSync(fileURLToPath(new URL('../../mivo/prereview/round.mjs', import.meta.url)), 'utf8')
+        .includes("['team-admin-exempt-wake.json', { outcomes: ['format', 'maintainer-signoff'], event: 'wake-team-admin-exempt' }]"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
