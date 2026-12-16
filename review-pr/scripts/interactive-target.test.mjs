@@ -91,14 +91,3 @@ test('interactive-target: 新仓的 PR 不由 merge-reviewed-pr 合并,在任何
     assert.equal(ghCalls(), '');
   });
 });
-
-test('interactive-target: 维护者快照的权限来源与目标仓规则不一致时拒绝', () => {
-  withRepo(NEW_REPO, ({ repo, env }) => {
-    const out = evalLib(repo, env, `
-      const snapshot = { version: lib.MAINTAINER_AUTHORITY_VERSION, repository: '${NEW_REPO}', runToken: 't', source: 'allowlist',
-        teamMembers: [], allowlistedMembers: ['maintainer-a'], members: ['maintainer-a'] };
-      try { lib.validateMaintainerAuthoritySnapshot(snapshot, { owner: 'xindong', repo: 'cindy-mivo-plugin', lockToken: 't' }); return null; }
-      catch (e) { return e.message; }`);
-    assert.match(out, /权限来源与目标仓规则不一致/);
-  });
-});

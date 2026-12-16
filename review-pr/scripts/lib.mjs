@@ -738,10 +738,6 @@ export function validateMaintainerAuthoritySnapshot(snapshot, {
   // [MIVO-PATCH maintainer-allowlist] 白名单来源没有 Team 成员，白名单本身必须非空。
   const allowlistSource = isAllowlistAuthority(snapshot);
   const repoAdminSource = isRepoAdminAuthority(snapshot);
-  // [MIVO-PATCH interactive-target] 快照的权限来源要和目标仓规则一致:新仓(repo-admins)的快照不能拿去别的仓用,反之亦然。
-  if ((loadRules().maintainerSource === MAINTAINER_SOURCE_REPO_ADMINS) !== repoAdminSource) {
-    throw authorityError('维护者快照权限来源与目标仓规则不一致');
-  }
   const lists = [
     ['Team 成员', snapshot.teamMembers, !allowlistSource && !repoAdminSource],
     ['补充白名单', snapshot.allowlistedMembers, allowlistSource],
