@@ -718,7 +718,8 @@ async function main() {
   for (const [markerName, options] of [['protected-hold-wake.json', {}], ['protected-author-release-wake.json', {}],
     ['gate-base-wake.json', { outcomes: ['dependency', 'retarget'], event: 'wake-gate-base' }],
     ['threads-unresolved-wake.json', { outcomes: ['threads-unresolved'], event: 'wake-threads-unresolved' }],
-    ['team-admin-exempt-wake.json', { outcomes: ['format', 'maintainer-signoff'], event: 'wake-team-admin-exempt' }]]) {
+    ['team-admin-exempt-wake.json', { outcomes: ['format', 'maintainer-signoff'], event: 'wake-team-admin-exempt' }],
+    ['team-admin-exempt-cr-wake.json', { outcomes: ['format', 'maintainer-signoff', 'changes-requested'], event: 'wake-team-admin-exempt-cr' }]]) {
     try { wakeProtectedHoldOnce(markerName, options); } catch (error) {
       log('wake-protected-hold-skip', { marker: markerName, reason: error.message.slice(0, 200) });
     }
@@ -1743,6 +1744,12 @@ async function executeGateAction({ action, live, task, bindings, result, roundDi
       record('approveWorkflows', await gateActionScript('approve-workflows.mjs', [pr, '--expected-head', task.head]));
       result.retry = true;
       break;
+    case 'dismiss-stale-format-review': {
+      const out = await gateActionScript('dismiss-stale-reviews.mjs', [pr, '--gate-clean', '--allow-same-head-format', ...bindings]);
+      record('dismissStaleFormatReview', out);
+      if (out?.ok === false || out?.error || (out?.errorCount ?? 0) > 0) result.retry = true;
+      break;
+    }
     case 'retry-ci': {
       const out = await gateActionScript('retry-ci.mjs', [pr, ...bindings]);
       record('retryCi', out);

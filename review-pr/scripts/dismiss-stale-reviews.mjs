@@ -45,8 +45,11 @@ try {
   const pr = parsePR(process.argv[2]);
   const dryRun = process.argv.includes('--dry-run');
   const gateClean = process.argv.includes('--gate-clean');
+  const allowSameHeadFormat = process.argv.includes('--allow-same-head-format');
   const lockTokenIndex = process.argv.indexOf('--lock-token');
   const lockToken = lockTokenIndex >= 0 ? String(process.argv[lockTokenIndex + 1] ?? '').trim() : '';
+  const expectedHeadIndex = process.argv.indexOf('--expected-head');
+  const expectedHead = expectedHeadIndex >= 0 ? String(process.argv[expectedHeadIndex + 1] ?? '').trim() : '';
   const slug = `${owner}/${repo}`;
   assertActiveReviewLock(lockToken);
 
@@ -59,6 +62,10 @@ try {
   if (meta.state !== 'OPEN') {
     print({ ok: true, pr, dismissed: false, reason: `PR state=${meta.state}(非 OPEN,无需清理)` });
     process.exit(0);
+  }
+  if (expectedHead && meta.headRefOid !== expectedHead) {
+    print({ ok: false, pr, dismissed: false, reason: `dismiss 前 head 已变化(期望 ${expectedHead},实际 ${meta.headRefOid})` });
+    process.exit(2);
   }
 
   const pages = ghJson([
@@ -94,7 +101,12 @@ try {
   }
 
   const otherCRs = changesRequestedReviews.filter((r) => !isOwn(r));
-  const ownCRs = selectGateReviewsToDismiss(allReviews, identity, meta.headRefOid);
+  // [MIVO-PATCH reviewer-app] viewer 是配置的审查 App 时只选择 App 自己发出的门禁打回，不碰别名里的人工 review。
+  const appViewer = (loadRules().reviewerApps ?? []).includes(normalizeReviewActor(viewerLogin)?.key);
+  const dismissActor = appViewer ? viewerLogin : identity;
+  const ownCRs = selectGateReviewsToDismiss(allReviews, dismissActor, meta.headRefOid, {
+    sameHeadKinds: allowSameHeadFormat ? ['format'] : [],
+  });
   if (otherCRs.length > 0) {
     print({
       ok: true, pr, dismissed: false,
@@ -126,16 +138,16 @@ try {
     process.exit(0);
   }
 
-  const message =
-    '这些问题已在当前 head 的后续 commit 中修复(格式门/安全门已通过),' +
-    '自动 dismiss 旧的 CHANGES_REQUESTED 以解除合并阻塞。';
+  const message = allowSameHeadFormat
+    ? '格式门已通过（无需再补界面证据/格式项），自动 dismiss 本审查账号此前留下的格式门 CHANGES_REQUESTED 以解除合并阻塞。'
+    : '这些问题已在当前 head 的后续 commit 中修复(格式门/安全门已通过),' +
+      '自动 dismiss 旧的 CHANGES_REQUESTED 以解除合并阻塞。';
 
   const dismissed = [];
   const alreadyDismissed = [];
   const errors = [];
   // [MIVO-PATCH reviewer-app] viewer 是配置的审查 App 时:每个 PUT 前重读 viewer 与完整 reviews,写入走 putDismissal(403 不回落、422 回读幂等),
   // 有失败就 ok:false 并非 0 退出,不假装清理完成。人类路径保持原样。
-  const appViewer = (loadRules().reviewerApps ?? []).includes(normalizeReviewActor(viewerLogin)?.key);
   assertActiveReviewLock(lockToken);
   for (const r of ownCRs) {
     try {

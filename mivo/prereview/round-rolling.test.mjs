@@ -322,6 +322,7 @@ function makeWorld({ start = '2026-10-14T02:00:00Z', maxParallel = 10, instance 
   // #167 / #300 的一次性唤醒视为已跑过:世界用例预置的行不该被它标 retry。
   w.files.set(w.state('threads-unresolved-wake.json'), { done: true });
   w.files.set(w.state('team-admin-exempt-wake.json'), { done: true });
+  w.files.set(w.state('team-admin-exempt-cr-wake.json'), { done: true });
   w.read = (file) => (w.files.has(file) ? clone(w.files.get(file)) : undefined);
   w.openPr = (number, head, { durationMs = 10 * MIN, queueMs = 4_000 } = {}) => w.prs.set(number, { head, open: true, durationMs, queueMs });
   w.push = (number, head) => { w.prs.get(number).head = head; };

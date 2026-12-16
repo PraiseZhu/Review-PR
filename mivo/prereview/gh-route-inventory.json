@@ -2071,7 +2071,7 @@
     "count": 1
    },
    "flows": [
-    "interactive"
+    "mini"
    ],
    "cases": [
     {
@@ -2098,7 +2098,7 @@
     "count": 2
    },
    "flows": [
-    "interactive"
+    "mini"
    ],
    "cases": [
     {
@@ -2126,7 +2126,7 @@
     "count": 1
    },
    "flows": [
-    "interactive"
+    "mini"
    ],
    "cases": [
     {
@@ -2145,15 +2145,15 @@
    ]
   },
   {
-   "id": "dismiss-stale-reviews.gh.e54349f214",
+   "id": "dismiss-stale-reviews.gh.1da6f3e699",
    "source": {
     "file": "review-pr/scripts/dismiss-stale-reviews.mjs",
     "callee": "gh",
-    "sig": "e54349f214",
+    "sig": "1da6f3e699",
     "count": 1
    },
    "flows": [
-    "interactive"
+    "mini"
    ],
    "cases": [
     {
@@ -5239,7 +5239,7 @@
     "count": 1
    },
    "flows": [
-    "interactive"
+    "mini"
    ],
    "cases": [
     {
@@ -5266,7 +5266,7 @@
     "count": 1
    },
    "flows": [
-    "interactive"
+    "mini"
    ],
    "cases": [
     {

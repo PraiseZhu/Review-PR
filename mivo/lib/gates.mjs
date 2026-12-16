@@ -160,7 +160,13 @@ function decideGatePrerequisites(ctx) {
 
   // 1. 维护者确认门
   const exempt = signoff.authorExempt === true || ctx.approvalPolicy?.authorIsMaintainer === true;
-  const signoffActions = [];
+  // [MIVO-PATCH team-admin-exempt] 当前 head 格式门与安全门均已通过时,若 PR 上仍挂着审查机自己此前发的
+  // kind=format 门禁打回(例如此前误判缺界面证据),在任意非安全门路径上都先自动 dismiss,不靠作者推新提交。
+  const staleFormatGateIds = Array.isArray(gate.staleFormatGateReviewIds) ? gate.staleFormatGateReviewIds : [];
+  const signoffActions =
+    ctx.format?.formatPass === true && (security.hardHitCount ?? 0) === 0 && staleFormatGateIds.length > 0
+      ? [{ script: 'dismiss-stale-format-review' }]
+      : [];
   const protectedHit = isProtectedPathHit(ctx);
   // [MIVO-PATCH protected-author-release] 作者是维护者(context 的 authorSignoffExempt)时,context 把 protectedPath.released
   // 直接算成 via=author-maintainer。这里只认 context 的结论,不自己判作者身份;读不到这个结论就按下面的人工审核流程走(从严)。

@@ -33,7 +33,8 @@ import { fetchDiscussionIssueComments } from './lib.mjs';
 import { readFileSync } from 'node:fs';
 import { atomicWriteJson, fetchStaleRebase, fetchAllReviewThreads, fetchGraphqlConnection, fetchRestPages } from './lib.mjs';
 // [MIVO-PATCH identity-env]
-import { viewerLoginOverride, readReviewIdentity, isReviewIdentity, reviewRecordActor } from './lib.mjs';
+import { viewerLoginOverride, readReviewIdentity, isReviewIdentity, reviewRecordActor, normalizeReviewActor } from './lib.mjs';
+import { parseGateReviewMarker, selectGateReviewsToDismiss } from './review-markers.mjs';
 // [MIVO-PATCH exempt-authors / slack-release / issue-comment-release / issue-binding / protected-signoff / ci-ignore / ui-evidence / self-review / team-admin-exempt]
 import { countDiffLines, isSignoffExemptAuthor, selectDiscussionIssueReleases, latestIssueRelease, evaluateProtectedPathRelease, filterIgnoredCiContexts, ciMergeStateIgnoring, onlyOwnRequiredChecksPending, toMaintainerAuthorBlock, CI_ROLLUP_UNREADABLE_BLOCKER, isUiEvidenceRequired, uiEvidenceNeedsAdminLookup, fetchRepoAuthorAdminPermission, declaresNoUiChange, isAutomatedViewerReview, selectStandingViewerHumanChangesRequest, selectSelfFindingsAtHead, selectOverruledAtHead, selectReviewerLatestVerdict } from './lib.mjs';
 import { filePatchHashesFromDiff, saveBotSettleSnapshot, toPreviousSettleForHead } from './lib.mjs'; // [MIVO-PATCH bot-settle-base-only]
@@ -1255,8 +1256,25 @@ try {
   // [MIVO-PATCH self-cr-machine-threads] #197:只有「旧」CR 才送审。审查身份的 CR 落在当前 head 上(review 的 commit id == meta.headRefOid)时,
   // 它就是对这一版代码已经发过的结论,再送审只会在同一个 head 上重发 CR(#1704 同一 head 派审 20 次),
   // 这时不命中,走下面 review-changes-requested(changes-requested),等作者推新提交。按小写比。
+  // [MIVO-PATCH team-admin-exempt] #300:当前 head 上本审查身份自己发出的 kind=format 门禁打回,在格式门与安全门已通过后
+  // 已不再成立(例如作者补了描述或经团队获得 admin 免界面证据),记录 staleFormatGateReviewIds 交前置判门自动 dismiss,
+  // 也不再把这条已失效的 format 门禁打回算成当前 head 的内容审查 CR。非 format 门禁或内容审查的同 head CR 仍照旧拦截。
   const headOid = String(meta.headRefOid ?? '').toLowerCase();
-  const noChangesRequestedAtHead = changesRequestedReviews.every((r) => String(r.commit?.oid ?? '').toLowerCase() !== headOid);
+  const appViewerForDismiss = (prRules.reviewerApps ?? []).includes(normalizeReviewActor(reviewerIdentity.viewerLogin)?.key);
+  const staleFormatDismissActor = appViewerForDismiss ? reviewerIdentity.viewerLogin : reviewerIdentity;
+  const staleFormatGateReviews =
+    formatPass && security.hardHitCount === 0 && allChangesRequestedBySelf
+      ? selectGateReviewsToDismiss(prReviews, staleFormatDismissActor, meta.headRefOid, { sameHeadKinds: ['format'] })
+          .filter((r) => parseGateReviewMarker(r.body)?.kind === 'format')
+      : [];
+  const staleFormatGateReviewIds = staleFormatGateReviews.map((r) => r.id);
+  const staleFormatGateIdSet = new Set(staleFormatGateReviewIds);
+  const noChangesRequestedAtHead = !prReviews.some((r) =>
+    r.state === 'CHANGES_REQUESTED' &&
+    isReviewIdentity(r.author, reviewerIdentity) &&
+    String(r.commit?.oid ?? '').toLowerCase() === headOid &&
+    !staleFormatGateIdSet.has(r.id),
+  );
   const selfBlockedMachineThreadsOnly =
     meta.mergeStateStatus === 'BLOCKED' &&
     meta.reviewDecision === 'CHANGES_REQUESTED' &&
@@ -1787,6 +1805,7 @@ try {
         ci,
         staleRebase,
         unresolvedThreadCount: unresolvedThreads.length,
+        staleFormatGateReviewIds,
         botSettle,
       },
       auto,
@@ -1881,6 +1900,7 @@ try {
       selfFindingsAtHead,
       overruledAtHead,
       reviewerVerdict,
+      staleFormatGateReviewIds,
       staleRebase,
       botSettle,
       gatePass,
