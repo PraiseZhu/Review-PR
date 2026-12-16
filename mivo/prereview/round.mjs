@@ -717,7 +717,8 @@ async function main() {
   sweepClosedPrLabels();
   for (const [markerName, options] of [['protected-hold-wake.json', {}], ['protected-author-release-wake.json', {}],
     ['gate-base-wake.json', { outcomes: ['dependency', 'retarget'], event: 'wake-gate-base' }],
-    ['threads-unresolved-wake.json', { outcomes: ['threads-unresolved'], event: 'wake-threads-unresolved' }]]) {
+    ['threads-unresolved-wake.json', { outcomes: ['threads-unresolved'], event: 'wake-threads-unresolved' }],
+    ['team-admin-exempt-wake.json', { outcomes: ['format', 'maintainer-signoff'], event: 'wake-team-admin-exempt' }]]) {
     try { wakeProtectedHoldOnce(markerName, options); } catch (error) {
       log('wake-protected-hold-skip', { marker: markerName, reason: error.message.slice(0, 200) });
     }
