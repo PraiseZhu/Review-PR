@@ -148,6 +148,9 @@ syncBuiltinESMExports();
     };
     const first = runContext();
     assert.equal(first.status, 0, first.stdout + first.stderr);
+    // [MIVO-PATCH interactive-target] 交互运行(没设 REVIEW_PR_TARGET_REPO)输出先读的本仓规则。
+    assert.deepEqual(JSON.parse(first.stdout).rules, { ruleMap: 'references/rule-map.md',
+      requiredRead: ['AGENTS.md', 'docs/dev-rules/development-workflow.md', '.github/PULL_REQUEST_TEMPLATE.md'] });
     const context = JSON.parse(first.stdout);
     assert.equal(context.cache.reusedDiff, false);
     assert.equal(context.meta.baseRefOid, base);
@@ -224,6 +227,13 @@ syncBuiltinESMExports();
     assert.equal(dep.status, 0, dep.stdout + dep.stderr);
     assert.deepEqual(JSON.parse(dep.stdout), { ok: true, state: 'MERGED' });
     assert.equal(existsSync(join(repoRoot, 'pr.diff')), false);
+    // [MIVO-PATCH interactive-target] 设了 REVIEW_PR_TARGET_REPO(Mini 与服务器)时不输出 rules,context 输出与改动前一致。
+    delete server.diffError;
+    writeFileSync(fixture, JSON.stringify(server));
+    const targeted = spawnSync(process.execPath, [fileURLToPath(new URL('./context.mjs', import.meta.url)), '1', '--lock-token', token], {
+      cwd: repoRoot, env: { ...env, REVIEW_PR_TARGET_REPO: 'xindong/mivo-canvas-plugin' }, encoding: 'utf8', windowsHide: true });
+    assert.equal(targeted.status, 0, targeted.stdout + targeted.stderr);
+    assert.equal(JSON.parse(targeted.stdout).rules, undefined);
 
     await t.test('SC11:新仓产品确认提示只列真实 UI 文件，超过三项时加「等」', () => {
       const rulesFile = fileURLToPath(new URL('../config/repos/xindong__cindy-mivo-plugin/pr-rules.json', import.meta.url));

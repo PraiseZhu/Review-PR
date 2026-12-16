@@ -264,8 +264,13 @@ test('one full simulated round merges recovered PRs and preserves a real CI bloc
   assert.deepEqual((await run('reconcile')).reopened, []);
   await verifyQueueCompletion({ planFile, lockToken: 'fixture-token' }, dependencies);
   const results = rows.map(row => JSON.parse(readFileSync(join(roundDir, 'results', `pr-${row.pr}.json`), 'utf8')));
+  const withFinding = results.find((result) => result.pr === 4);
+  withFinding.findings = [{ id: 'ci-gap', severity: 'P1', status: 'confirmed', trigger: 't', behavior: 'b',
+    impact: 'i', evidence: 'e', origin: 'current-pr' }];
   const payload = collectRoundResults(plan, results);
   const summary = buildReviewSummary(payload);
+  assert.deepEqual(summary.findings.blocking.map((finding) => [finding.id, finding.pr]), [['#4 ci-gap', 4]]);
+  assert.equal(summary.overall, 'changes-requested');
   assert.equal(summary.metrics.enteredCount, 4);
   assert.equal(summary.metrics.mergedCount, 3);
   assert.equal(summary.metrics.enteredNotMergedCount, 1);

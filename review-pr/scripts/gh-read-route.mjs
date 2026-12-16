@@ -12,6 +12,8 @@
 //   REVIEW_PR_GH_ROUTE_LOG    可选:每次分流判断追加一行 JSON(只有命令前两个词、原因、结果,不含令牌和参数正文)
 //
 // 分类规则单一来源是 vendor/gh-app-classify.mjs(与 Mini 的 gh 分流器同一份),这里不自己判断。
+// 新仓沿用显式仓名单；服务端普通读取用新仓已安装的 Praise Reviewer，发布和管理读取按工作流使用 PraiseBuild。
+// 安装 PraiseBuild 前不把它当作新仓可用凭证；不因迁移默认放行任一仓或新增可分流命令。
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { classify, needsStdin, APP } from './vendor/gh-app-classify.mjs';
 

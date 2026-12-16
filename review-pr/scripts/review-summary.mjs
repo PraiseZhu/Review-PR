@@ -6,6 +6,27 @@
 import { OUTCOMES } from './review-round.mjs';
 import { formatLocalDisplay, formatLocalIso } from './local-time.mjs';
 const MODES = new Set(['auto', 'review-only']);
+const FINDING_SEVERITIES = new Set(['P0', 'P1', 'P2', 'P3']);
+const BLOCKING_SEVERITIES = new Set(['P0', 'P1', 'P2']);
+// mivo/config/severity.md:pre-existing 的 P1/P2 单列不阻断,P0 仍阻断。
+const PRE_EXISTING_BLOCKING = new Set(['P0']);
+// 有待核实项时只保留这些明确的「不通过」结论;其余(含缺省和任何通过写法)一律改为 inconclusive。
+const NON_PASS_OUTCOMES = new Set(['changes-requested', 'request-changes', 'failed', 'fail', 'error', 'blocked', 'inconclusive']);
+const FINDING_STATUSES = new Set([
+  'confirmed', 'rejected', 'pre-existing', 'out-of-scope', 'insufficient-evidence',
+]);
+const STATUS_ALIASES = new Map([
+  ['refuted', 'rejected'],
+  ['downgraded', 'confirmed'],
+  ['unknown', 'insufficient-evidence'],
+]);
+const REQUIRED_FINDING_FIELDS = [
+  ['trigger', '触发条件'],
+  ['behavior', '错误行为'],
+  ['impact', '实际影响'],
+  ['evidence', '证据'],
+  ['origin', 'origin'],
+];
 
 const text = (value, fallback = '') => {
   const s = value == null ? '' : String(value).replace(/[\r\n]+/g, ' ').trim();
@@ -60,6 +81,116 @@ function firstArray(...values) {
   return values.find(Array.isArray) ?? [];
 }
 
+function normalizeFindingStatus(value) {
+  const status = text(value).toLowerCase();
+  if (STATUS_ALIASES.has(status)) return STATUS_ALIASES.get(status);
+  return FINDING_STATUSES.has(status) ? status : '';
+}
+
+function findingKey(item, index) {
+  const explicit = text(item?.id ?? item?.findingId ?? item?.key);
+  const pr = prNumber(item);
+  const prefix = pr ? `#${pr} ` : '';
+  if (explicit) return { key: `${prefix}${explicit}`, explicit: true };
+  const path = text(item?.path);
+  const line = Number.isSafeInteger(item?.line) ? item.line : '';
+  return { key: `${prefix}${path ? `${path}:${line}` : `finding-${index + 1}`}`, explicit: false };
+}
+
+function normalizeFinding(item, index) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+  const severity = text(item.severity ?? item.level).toUpperCase();
+  const reportedStatus = normalizeFindingStatus(item.status ?? item.verdict);
+  const fields = {
+    trigger: text(item.trigger ?? item.triggerCondition),
+    behavior: text(item.behavior ?? item.errorBehavior),
+    impact: text(item.impact),
+    evidence: text(item.evidence),
+    origin: text(item.origin),
+  };
+  const severityKnown = FINDING_SEVERITIES.has(severity);
+  const status = reportedStatus || (item.confirmed === true ? 'confirmed' : 'insufficient-evidence');
+  // 必填字段按状态区分(mivo/config/severity.md):confirmed / pre-existing 的 P0-P2 支撑阻断等级,四段证据
+  // 加 origin 都要;rejected / out-of-scope 只要可复核证据——缺了证据,「已推翻」「范围外」这个归类本身就不成立。
+  // P3 不报,不要求字段。
+  const gradesBlocking = status === 'confirmed' || status === 'pre-existing';
+  const requiredFields = !(BLOCKING_SEVERITIES.has(severity) || !severityKnown) ? []
+    : gradesBlocking ? REQUIRED_FINDING_FIELDS
+      : ['rejected', 'out-of-scope'].includes(status) ? REQUIRED_FINDING_FIELDS.filter(([key]) => key === 'evidence') : [];
+  const missingFields = requiredFields
+    .filter(([key]) => !fields[key])
+    .map(([, label]) => label);
+  const evidenceIncomplete = missingFields.length > 0;
+  // 严重度写错或缺失时无法定级(可能是 P0):只在严重度决定是否阻断的状态(confirmed、pre-existing)
+  // 转待核实,不得静默判 pass;out-of-scope 按 severity.md 无条件不阻断,rejected 已推翻,二者保持原状态。
+  const severityUnknown = !severityKnown && gradesBlocking;
+  const effectiveStatus = evidenceIncomplete || severityUnknown ? 'insufficient-evidence' : status;
+  const autoReason = severityUnknown
+    ? `严重度不是 P0-P3：${severity || '缺失'}`
+    : evidenceIncomplete ? `缺少必填字段：${missingFields.join('、')}` : '';
+  const reason = text(item.reason, autoReason);
+  const key = findingKey(item, index);
+  const blocking = BLOCKING_SEVERITIES.has(severity) && (effectiveStatus === 'confirmed'
+    || (effectiveStatus === 'pre-existing' && PRE_EXISTING_BLOCKING.has(severity)));
+  return {
+    id: key.key,
+    explicitId: key.explicit,
+    ...(prNumber(item) ? { pr: prNumber(item) } : {}),
+    severity,
+    status: effectiveStatus,
+    ...(effectiveStatus !== status ? { reportedStatus: status } : {}),
+    path: text(item.path),
+    ...(Number.isSafeInteger(item.line) ? { line: item.line } : {}),
+    ...fields,
+    reason,
+    blocking,
+    missingFields,
+  };
+}
+
+function normalizeFindings(list) {
+  if (!Array.isArray(list)) return [];
+  const byId = new Map();
+  const explicitIds = new Set();
+  list.forEach((item, index) => {
+    const normalized = normalizeFinding(item, index);
+    if (!normalized || !normalized.id) return;
+    const { explicitId, ...finding } = normalized;
+    // 只有两条都显式给了同一 id 才视为同一条(后者更新前者);其余撞车(位置键之间、显式 id 撞位置键)
+    // 都编号区分,不吞掉独立 finding。
+    if (byId.has(finding.id) && !(explicitId && explicitIds.has(finding.id))) {
+      let n = 2;
+      while (byId.has(`${finding.id}#${n}`)) n += 1;
+      finding.id = `${finding.id}#${n}`;
+    }
+    if (explicitId) explicitIds.add(finding.id);
+    byId.set(finding.id, finding);
+  });
+  return [...byId.values()].sort((a, b) => a.id.localeCompare(b.id));
+}
+
+function findingGroups(findings) {
+  const groups = {
+    items: findings,
+    confirmed: findings.filter((finding) => finding.status === 'confirmed'),
+    rejected: findings.filter((finding) => finding.status === 'rejected'),
+    preExisting: findings.filter((finding) => finding.status === 'pre-existing'),
+    outOfScope: findings.filter((finding) => finding.status === 'out-of-scope'),
+    insufficientEvidence: findings.filter((finding) => finding.status === 'insufficient-evidence'),
+  };
+  groups.blocking = findings.filter((finding) => finding.blocking);
+  groups.nonBlocking = findings.filter((finding) => !finding.blocking);
+  groups.counts = Object.fromEntries([
+    ['confirmed', groups.confirmed.length],
+    ['rejected', groups.rejected.length],
+    ['pre-existing', groups.preExisting.length],
+    ['out-of-scope', groups.outOfScope.length],
+    ['insufficient-evidence', groups.insufficientEvidence.length],
+    ['blocking', groups.blocking.length],
+  ]);
+  return groups;
+}
+
 /**
  * Normalize the explicit run payload into the stable card data contract.
  * Preferred input shape:
@@ -105,6 +236,24 @@ export function buildReviewSummary(input = {}) {
     processed.filter((item) => item?.merged === false),
   ), '本轮未合并');
   const candidateDiagnostics = scanInput.candidateDiagnostics ?? input.candidateDiagnostics;
+  const findings = normalizeFindings(firstArray(
+    input.findings,
+    reviewInput.findings,
+    input.reviewFindings,
+  ));
+  const findingSummary = findingGroups(findings);
+  const findingValidationErrors = findings
+    .filter((finding) => !FINDING_SEVERITIES.has(finding.severity))
+    .map((finding) => `${finding.id} 的严重度不是 P0-P3`);
+  const requestedOutcome = text(input.overall ?? input.reviewOutcome).toLowerCase();
+  // severity.md:insufficient-evidence 继续阻断,不得变成 pass。它不进已确认阻断清单,
+  // 但只要存在,结论就不能是任何「通过」写法,也不能缺省。
+  const overall = findingSummary.blocking.length > 0
+    ? 'changes-requested'
+    : findingSummary.insufficientEvidence.length > 0 &&
+      !NON_PASS_OUTCOMES.has(requestedOutcome)
+      ? 'inconclusive'
+      : requestedOutcome;
 
 
   const inferredScope = input.reviewScopeCount
@@ -130,6 +279,8 @@ export function buildReviewSummary(input = {}) {
   const currentPrCount = metric(scanInput.totalOpen, eligibleCount + (Number(reviewInput.draftCount ?? input.draftSkipped) || 0), '当前 PR 数');
   const candidateCount = metric(scanInput.candidateCount ?? input.candidateCount, enteredCount, '本轮有变化数');
   const enteredNotMergedCount = enteredCount - merged.length;
+  // 严重度写错的 finding 已按待核实处理(结论不能是 pass),这里只单列 findingValidationErrors,
+  // 不让单条写法错误在 strictCoverage 下拖垮整轮摘要。
   const validationErrors = [];
   if (!coverageComplete) validationErrors.push('审查记录有缺失或进入/跳过重叠');
   if (!mergeComplete) validationErrors.push('合并记录有缺失、重叠或范围不一致');
@@ -174,6 +325,9 @@ export function buildReviewSummary(input = {}) {
         key, label, items: notMerged.filter((item) => (OUTCOMES[item.outcome] ? item.outcome : 'merge-blocked') === key),
       })).filter((group) => group.items.length),
     },
+    findings: findingSummary,
+    ...(overall ? { overall } : {}),
+    findingValidationErrors,
     policyViolations: mode === 'review-only' && merged.length
       ? [`review-only 模式出现 ${merged.length} 个合并记录`]
       : [],
@@ -203,6 +357,15 @@ function mergedLabel(item, titleLimit = Infinity) {
 export function formatReviewCard(summary) {
   const s = summary?.version === 1 ? summary : buildReviewSummary(summary);
   const metrics = s.metrics;
+  const findingLines = s.findings?.items?.length ? [
+    '',
+    '### 审查 findings',
+    ...(s.overall ? [`结论：${s.overall}`] : []),
+    `阻断：${s.findings.blocking.length}`,
+    `待核实：${s.findings.insufficientEvidence.length}`,
+    `既有：${s.findings.preExisting.length}；范围外：${s.findings.outOfScope.length}；已推翻：${s.findings.rejected.length}`,
+    ...s.findings.items.map((finding) => `- ${finding.id} · ${finding.severity || '未知'} · ${finding.status}${finding.reason ? ` · ${finding.reason}` : ''}`),
+  ] : [];
   return [
     `PR Review 汇总 · ${s.mode} · ${formatLocalDisplay(s.generatedAt) || '时间未记录'}`,
     s.repo ? `仓库：${s.repo}` : null,
@@ -215,6 +378,7 @@ export function formatReviewCard(summary) {
     '',
     '### ✅ 本轮已合并 PR',
     ...(s.merge.merged.length ? s.merge.merged.map((item) => `- ${mergedLabel(item)}`) : ['本轮没有合并 PR']),
+    ...findingLines,
   ].filter((line) => line != null).join('\n');
 }
 
@@ -230,6 +394,14 @@ function richCard(summary, titleLimit) {
   const merged = summary.merge.merged.length
     ? summary.merge.merged.map((item) => mergedLabel(item, titleLimit)).join('\n')
     : '本轮没有合并 PR';
+  const findings = summary.findings?.items?.length
+    ? [
+      ...(summary.overall ? [`结论：${summary.overall}`] : []),
+      `阻断：${summary.findings.blocking.length}；待核实：${summary.findings.insufficientEvidence.length}`,
+      ...summary.findings.items.map((finding) =>
+        `${finding.id} · ${finding.severity || '未知'} · ${finding.status}${finding.reason ? ` · ${finding.reason}` : ''}`),
+    ].join('\n')
+    : '本轮没有 finding';
   return {
     config: { wide_screen_mode: true },
     header: { template: 'blue', title: { tag: 'plain_text', content: 'PR Review 汇总' } },
@@ -247,6 +419,9 @@ function richCard(summary, titleLimit) {
       { tag: 'hr' },
       { tag: 'div', text: { tag: 'lark_md', content: '**✅ 本轮已合并 PR**' } },
       { tag: 'div', text: { tag: 'lark_md', content: merged } },
+      { tag: 'hr' },
+      { tag: 'div', text: { tag: 'lark_md', content: '**审查 findings**' } },
+      { tag: 'div', text: { tag: 'lark_md', content: findings } },
     ],
   };
 }

@@ -17,8 +17,8 @@ import { join, dirname, resolve, relative, sep, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { atomicWriteJson, parseApiJson, parseScriptResult } from './runtime-io.mjs';
-import { readRepoProfile } from './repo-profile.mjs';
-export { readRepoProfile, profileBodyLines } from './repo-profile.mjs';
+import { readRepoProfile, hasRepoProfile } from './repo-profile.mjs';
+export { readRepoProfile, profileBodyLines, hasRepoProfile } from './repo-profile.mjs';
 import { readRouteConfig, decideReadRoute, appReadEnv, shouldFallbackToUser, recordRoute } from './gh-read-route.mjs';
 import {
   normalizeReviewActor, validateViewerLogin, parseViewerAliases, createReviewIdentity,
@@ -116,9 +116,35 @@ export function releaseLockOwned(token) {
 }
 
 
+// [MIVO-PATCH interactive-target] 目标仓:Mini 与服务器总是设 REVIEW_PR_TARGET_REPO(照旧);交互入口没设时,
+// 按待审工作树的 origin 找 review-pr/config/repos/ 下的档案,有档案就按档案选规则,没有返回 null(沿用通用配置)。
+// 同一进程只解析一次 origin(loadRules 在各脚本里会被调用多次)。
+let detectedTargetRepo;
+export function reviewTargetRepo() {
+  if (process.env.REVIEW_PR_TARGET_REPO) return process.env.REVIEW_PR_TARGET_REPO;
+  if (detectedTargetRepo === undefined) {
+    const remote = git(['remote', 'get-url', 'origin'], { cwd: REPO_ROOT, allowFail: true });
+    const repo = remote.ok ? remote.stdout.trim().match(/[:/]([^/:]+\/[^/]+?)(?:\.git)?$/)?.[1] ?? null : null;
+    detectedTargetRepo = repo && hasRepoProfile(repo) ? repo : null;
+  }
+  return detectedTargetRepo;
+}
+
+// 老仓「所有 PR 必读」(档案没写 requiredRead 时用)。
+const DEFAULT_REQUIRED_READ = ['AGENTS.md', 'docs/dev-rules/development-workflow.md', '.github/PULL_REQUEST_TEMPLATE.md'];
+
+/** [MIVO-PATCH interactive-target] 交互审查先读的本仓规则:必读文件(在 PR 的 base 上读)与规则表(相对 SKILL_ROOT)。 */
+export function reviewRuleDocs() {
+  const repo = reviewTargetRepo();
+  const profile = repo ? readRepoProfile(repo) : null;
+  const ruleMap = profile ? join(SKILL_ROOT, '..', profile.ruleMapFile) : join(SKILL_ROOT, 'references', 'rule-map.md');
+  return { ruleMap: relative(SKILL_ROOT, ruleMap).split(sep).join('/'), requiredRead: profile?.requiredRead ?? DEFAULT_REQUIRED_READ };
+}
+
 /** 读取 Skill 私有规则；没有目标仓绑定时保留交互式 skill 的通用配置。 */
 export function loadRules() {
-  const profile = process.env.REVIEW_PR_TARGET_REPO ? readRepoProfile(process.env.REVIEW_PR_TARGET_REPO) : null;
+  const targetRepo = reviewTargetRepo();
+  const profile = targetRepo ? readRepoProfile(targetRepo) : null;
   const rulesFile = resolve(
     ((!profile || profile.allowOverrides) && process.env.REVIEW_PR_RULES_FILE)
       || (profile ? join(SKILL_ROOT, '..', profile.rulesFile) : join(SKILL_ROOT, 'config', 'pr-rules.json')),
