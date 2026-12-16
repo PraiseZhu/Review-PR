@@ -537,6 +537,9 @@ export function collectRoundResults(plan, results) {
       notEntered: all.filter((p) => !p.enteredReview).map((p) => ({ ...p, reason: p.notEnteredReason || p.reason })),
       unchangedCount: unchanged.length, draftCount: plan.manifest.snapshot.filter((p) => p.isDraft).length },
     merge: { merged: all.filter((p) => p.merged), notMerged: all.filter((p) => !p.merged) },
+    // 每个 PR 结果文件里的 findings 汇入本轮摘要,带上 PR 号区分归属。
+    findings: processed.flatMap((p) => (Array.isArray(p.findings) ? p.findings : [])
+      .filter((f) => f && typeof f === 'object' && !Array.isArray(f)).map((f) => ({ ...f, pr: p.pr }))),
     errors: all.filter((p) => p.outcome === 'error' || p.errors?.length) };
 }
 

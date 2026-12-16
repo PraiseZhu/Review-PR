@@ -1,8 +1,14 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const rootDir = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+// [MIVO-PATCH interactive-target] 交互入口按 origin 找档案时先问「有没有」，没有就沿用通用配置。
+export function hasRepoProfile(repo, root = rootDir) {
+  if (!/^[a-z0-9-]+\/[a-z0-9_.-]+$/i.test(repo ?? '')) return false;
+  return existsSync(join(root, 'review-pr', 'config', 'repos', repo.toLowerCase().replace('/', '__'), 'profile.json'));
+}
 
 export function readRepoProfile(repo, root = rootDir, inherited = new Set()) {
   if (!/^[a-z0-9-]+\/[a-z0-9_.-]+$/i.test(repo ?? '')) throw new Error('无审查仓档案:' + repo);

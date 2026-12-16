@@ -63,6 +63,136 @@ eq('review-only preserves merge fact and reports policy violation', (() => {
   return { merged: value.merge.mergedCount, violations: value.policyViolations.length };
 })(), { merged: 1, violations: 1 });
 
+const confirmedFinding = buildReviewSummary({
+  overall: 'pass',
+  findings: [{
+    id: 'confirmed-p1', severity: 'P1', status: 'confirmed',
+    trigger: '支持的登录流程', behavior: '请求被错误拒绝', impact: '用户无法登录',
+    evidence: '当前 head 的单测和源码复现', origin: 'current-pr',
+  }],
+});
+eq('confirmed P1 retains evidence fields and blocks', {
+  status: confirmedFinding.findings.confirmed[0].status,
+  blocking: confirmedFinding.findings.blocking.map((finding) => finding.id),
+  fields: ['trigger', 'behavior', 'impact', 'evidence', 'origin'].every((key) => Boolean(confirmedFinding.findings.items[0][key])),
+}, { status: 'confirmed', blocking: ['confirmed-p1'], fields: true });
+eq('blocking findings override an invalid pass outcome', confirmedFinding.overall, 'changes-requested');
+
+const classifiedFindings = buildReviewSummary({
+  overall: 'pass',
+  findings: [
+    { id: 'existing', severity: 'P2', status: 'pre-existing', trigger: 't', behavior: 'b', impact: 'i', evidence: 'e', origin: 'base' },
+    { id: 'scope', severity: 'P1', status: 'out-of-scope', trigger: 't', behavior: 'b', impact: 'i', evidence: 'e', origin: 'other-change' },
+    { id: 'rejected', severity: 'P2', status: 'refuted', trigger: 't', behavior: 'b', impact: 'i', evidence: 'e', origin: 'counterexample' },
+    { id: 'unknown', severity: 'P1', status: 'unknown', reason: '无法复现', origin: 'missing-runtime' },
+    { id: 'p3', severity: 'P3', status: 'confirmed', reason: '可选建议' },
+  ],
+});
+eq('finding statuses have explicit non-blocking paths', {
+  preExisting: classifiedFindings.findings.preExisting.map((finding) => finding.id),
+  outOfScope: classifiedFindings.findings.outOfScope.map((finding) => finding.id),
+  rejected: classifiedFindings.findings.rejected.map((finding) => finding.id),
+  insufficient: classifiedFindings.findings.insufficientEvidence.map((finding) => finding.id),
+  blocking: classifiedFindings.findings.blocking.map((finding) => finding.id),
+  overall: classifiedFindings.overall,
+}, {
+  preExisting: ['existing'], outOfScope: ['scope'], rejected: ['rejected'],
+  insufficient: ['unknown'], blocking: [], overall: 'inconclusive',
+});
+eq('rich card preserves finding status output',
+  JSON.stringify(formatReviewCards(classifiedFindings)[0].card).includes('insufficient-evidence'), true);
+
+const incompleteFinding = buildReviewSummary({ findings: [{
+  id: 'missing-evidence', severity: 'P2', status: 'confirmed', trigger: 't', origin: 'current-pr',
+}] });
+eq('confirmed P2 missing required evidence becomes unverified', {
+  status: incompleteFinding.findings.items[0].status,
+  blocking: incompleteFinding.findings.blocking.length,
+  missing: incompleteFinding.findings.items[0].missingFields,
+}, { status: 'insufficient-evidence', blocking: 0, missing: ['错误行为', '实际影响', '证据'] });
+
+const full = { trigger: 't', behavior: 'b', impact: 'i', evidence: 'e' };
+const preExistingP0 = buildReviewSummary({ overall: 'pass', findings: [
+  { id: 'old-p0', severity: 'P0', status: 'pre-existing', origin: 'base', ...full },
+  { id: 'old-p1', severity: 'P1', status: 'pre-existing', origin: 'base', ...full },
+] });
+eq('pre-existing P0 still blocks while pre-existing P1 stays non-blocking', {
+  blocking: preExistingP0.findings.blocking.map((finding) => finding.id),
+  preExisting: preExistingP0.findings.preExisting.map((finding) => finding.id),
+  overall: preExistingP0.overall,
+}, { blocking: ['old-p0'], preExisting: ['old-p0', 'old-p1'], overall: 'changes-requested' });
+
+const unverifiedOnly = (overall) => buildReviewSummary({ ...(overall === undefined ? {} : { overall }), findings: [
+  { id: 'unverified', severity: 'P1', status: 'insufficient-evidence', reason: '缺运行证据', origin: 'current-pr' },
+] }).overall;
+eq('insufficient evidence never leaves a pass-like or missing outcome', {
+  missing: unverifiedOnly(undefined), pass: unverifiedOnly('pass'), approved: unverifiedOnly('approved'),
+  lgtm: unverifiedOnly('lgtm'), chinese: unverifiedOnly('通过'), changes: unverifiedOnly('changes-requested'),
+}, { missing: 'inconclusive', pass: 'inconclusive', approved: 'inconclusive', lgtm: 'inconclusive',
+  chinese: 'inconclusive', changes: 'changes-requested' });
+
+const badSeverity = buildReviewSummary({ overall: 'pass', strictCoverage: false, findings: [
+  { id: 'bad', severity: 'critical', status: 'confirmed', origin: 'current-pr', ...full },
+  { id: 'none', status: 'confirmed' },
+] });
+const badSeverityOtherStatus = buildReviewSummary({ overall: 'pass', findings: [
+  { id: 'bp', severity: 'critical', status: 'pre-existing', origin: 'base', ...full },
+  { id: 'bo', severity: 'high', status: 'out-of-scope', origin: 'other-change', ...full },
+  { id: 'br', severity: 'critical', status: 'rejected', origin: 'counterexample', ...full },
+] });
+eq('unknown severity is unverified only where severity decides blocking', {
+  statuses: badSeverityOtherStatus.findings.items.map((finding) => [finding.id, finding.status]),
+  overall: badSeverityOtherStatus.overall,
+}, { statuses: [['bo', 'out-of-scope'], ['bp', 'insufficient-evidence'], ['br', 'rejected']],
+  overall: 'inconclusive' });
+const outOfScopeBadSeverity = buildReviewSummary({ overall: 'pass', findings: [
+  { id: 'bo', severity: 'high', status: 'out-of-scope', origin: 'other-change', ...full },
+] });
+eq('out-of-scope findings never block, whatever their severity text', {
+  status: outOfScopeBadSeverity.findings.items[0].status, overall: outOfScopeBadSeverity.overall,
+}, { status: 'out-of-scope', overall: 'pass' });
+const outOfScopeEvidence = (severity, extra) => buildReviewSummary({ overall: 'pass', findings: [
+  { id: 'o', severity, status: 'out-of-scope', reason: '任务 issue 不做第 2 条', ...extra },
+] });
+eq('out-of-scope and rejected need only checkable evidence, for any severity text', {
+  p1WithEvidence: outOfScopeEvidence('P1', { evidence: 'issue #1 不做第 2 条；head abc' }).overall,
+  p1NoEvidence: outOfScopeEvidence('P1', {}).overall,
+  highNoEvidence: outOfScopeEvidence('high', {}).overall,
+  p3NoEvidence: outOfScopeEvidence('P3', {}).overall,
+  rejectedNoEvidence: buildReviewSummary({ overall: 'pass', findings: [
+    { id: 'r', severity: 'P1', status: 'rejected', trigger: 't', behavior: 'b', impact: 'i', origin: 'x' }] }).overall,
+}, { p1WithEvidence: 'pass', p1NoEvidence: 'inconclusive', highNoEvidence: 'inconclusive', p3NoEvidence: 'pass',
+  rejectedNoEvidence: 'inconclusive' });
+eq('confirmed finding with unknown severity becomes unverified instead of pass', {
+  statuses: badSeverity.findings.items.map((finding) => finding.status),
+  overall: badSeverity.overall,
+  errors: badSeverity.findingValidationErrors.length,
+}, { statuses: ['insufficient-evidence', 'insufficient-evidence'], overall: 'inconclusive', errors: 2 });
+
+const collided = buildReviewSummary({ findings: [
+  { severity: 'P1', status: 'confirmed', path: 'a.js', line: 10, origin: 'current-pr', ...full },
+  { severity: 'P2', status: 'confirmed', path: 'a.js', line: 10, origin: 'current-pr', ...full },
+  { id: 'same', severity: 'P2', status: 'confirmed', origin: 'current-pr', ...full },
+  { id: 'same', severity: 'P1', status: 'confirmed', origin: 'current-pr', ...full },
+] });
+const mixedKeys = buildReviewSummary({ findings: [
+  { severity: 'P1', status: 'confirmed', path: 'a.js', line: 10, origin: 'current-pr', ...full },
+  { id: 'a.js:10', severity: 'P3', status: 'rejected', origin: 'current-pr', ...full },
+] });
+eq('an explicit id equal to a position key does not overwrite that finding', {
+  ids: mixedKeys.findings.items.map((finding) => finding.id),
+  blocking: mixedKeys.findings.blocking.map((finding) => finding.id),
+}, { ids: ['a.js:10', 'a.js:10#2'], blocking: ['a.js:10'] });
+eq('position-derived keys never swallow a distinct finding; explicit ids update', {
+  ids: collided.findings.items.map((finding) => finding.id),
+  severities: collided.findings.items.map((finding) => finding.severity),
+}, { ids: ['a.js:10', 'a.js:10#2', 'same'], severities: ['P1', 'P2', 'P1'] });
+
+const cardWithOutcome = formatReviewCard(buildReviewSummary({ overall: 'pass', findings: [
+  { id: 'u', severity: 'P2', status: 'insufficient-evidence', origin: 'current-pr' },
+] }));
+eq('card shows the overall outcome next to findings', cardWithOutcome.includes('结论：inconclusive'), true);
+
 const enteredNotMerged = buildReviewSummary({
   scan: { totalOpen: 3, candidateCount: 3 },
   review: { eligibleCount: 3, entered: [{ pr: 1 }, { pr: 2 }], notEntered: [{ pr: 3 }] },

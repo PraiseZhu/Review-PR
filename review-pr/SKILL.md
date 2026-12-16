@@ -51,7 +51,12 @@ description: >
 
 把当前 `SKILL.md` 所在目录解析为绝对路径 `SKILL_ROOT`。所有确定性脚本只从
 `<SKILL_ROOT>/scripts/` 调用;运行脚本前把 shell cwd 切到待审查仓库根目录。
-路径和阈值默认读取 `<SKILL_ROOT>/config/pr-rules.json`(`REVIEW_PR_RULES_FILE` 可覆盖)。
+路径和阈值按目标仓的审查档案(`<SKILL_ROOT>/config/repos/<owner>__<repo>/profile.json`)选。Mini 与服务器用
+`REVIEW_PR_TARGET_REPO` 指定目标仓；交互运行没设它时，脚本按待审工作树的 `origin` 找档案。老仓
+`xindong/mivo-canvas-plugin` 读取 `config/pr-rules.json`(`REVIEW_PR_RULES_FILE` 可覆盖)；
+`xindong/cindy-mivo-plugin` 读取同目录的完整规则和规则表，`REVIEW_PR_RULES_FILE` 不替换新仓档案。
+`origin` 没有档案时沿用 `config/pr-rules.json`；本技能只用于有档案的仓，审别的仓前先确认规则适用。
+<!-- [MIVO-PATCH interactive-target] 交互运行按 origin 选目标仓档案(原个人技能仓 #60)。 -->
 最终维护者集合是两部分的并集:每次 `prepare.mjs` 真正拿到本轮锁后,从目标仓库默认分支
 CODEOWNERS 的唯一全仓根规则 `* @org/team-slug` 实时读取的 active Team 成员,以及配置里的
 `maintainerAllowlist`（PraiseZhu、kirozeng、aj0928、zhongxingtian-ai）。两类成员都可以 Approve，也都可以给别人放行。
@@ -60,6 +65,10 @@ CODEOWNERS 的唯一全仓根规则 `* @org/team-slug` 实时读取的 active Te
 补充白名单不作为故障兜底。`selfFixAuthors` 只决定自动代修,不提供审批权限。锁与本轮
 authority 快照写系统临时目录(按仓库哈希隔离,`REVIEW_PR_STATE_DIR` 可覆盖,
 不得指向 Git 跟踪目录)。
+
+新仓以 GitHub 实时返回的本仓 admin 权限认维护者，不读固定名单，不能把 CODEOWNERS 团队或审查 App 当 admin。
+权限无法读取时按非 admin 处理并报告原因，不据此放行。admin 自己负责的模块不需要他人批准；非 admin 的 PR
+合入前由模块负责人批准。
 
 Skill 常以软链接安装,脚本一律按 realpath 解析回真实 skills 仓库;`prepare.mjs`
 内置 `git pull --ff-only` 自更新,失败不阻塞(把 `skillSync` 异常如实写进结论)。
@@ -101,9 +110,15 @@ node "<SKILL_ROOT>/scripts/context.mjs" <N> --lock-token <prepare.lock.token>
 脚本失败时停下报告,不用模型临时重写判定逻辑。同时读 PR 的完整讨论历史——
 里面可能有设计决定、已解决问题或未兑现的承诺。
 
-**先读本仓规则**:任何 GitHub 写操作前,读根 `AGENTS.md`、
-`docs/dev-rules/development-workflow.md`、`.github/PULL_REQUEST_TEMPLATE.md`,
-再按 [references/rule-map.md](references/rule-map.md) 按改动路径读对应权威规则。
+**先读本仓规则**：任何 GitHub 写操作前，从 PR 的 base 读取 `context.rules.requiredRead`，
+再按 `context.rules.ruleMap`(相对 `SKILL_ROOT`)读取改动路径对应的权威规则。
+新仓用 [新仓规则表](config/repos/xindong__cindy-mivo-plugin/rule-map.md)；老仓沿用 [老仓规则表](references/rule-map.md)。
+新仓按档案里的 `gateBases` 识别集成分支，不硬限制 base 必须是 `main`。
+
+新仓交互审查边界：按 `.github/CODEOWNERS` 核对实际路径的代码负责人；维护者确认只认本仓 GitHub admin，
+无法核实 Slack 身份时请对方直接在 GitHub 留言。交接与标签归属见仓档案：canvas、joint 强制，mivo、docs 只提醒；
+新仓工作流的七个标签不由本技能改，`mivo-review:merge-ready` 由审查机写。合并前检查 mivo-policy、mivo-verify
+和 review-pr；交互审查只报告结论，不替模块负责人审批、不直接合并或跳过保护。
 规则文件是事实来源,不要拿记忆里的旧约定当判据。
 
 ### 3.2 凭证与隐私门(最先执行)
@@ -153,6 +168,13 @@ node "<SKILL_ROOT>/scripts/dismiss-stale-reviews.mjs" <N> --gate-clean \
 ### 3.4 维护者确认门(六类触发,一套机制)
 
 消费 `signoff` 字段,规则以 `signoff.note` 为准,要点:
+
+**新仓维护者确认门**：非 admin 命中产品或安全、规则、架构等确认门时，先等本仓 admin 确认，不用下面的语义 fallback。
+产品门只看排除测试和类型声明后的 UI 路径。认可 admin 的 GitHub Approve、在与本 PR 绑定的确认 issue 下明确写「同意放行」，
+或由受信 Bot 带 admin 身份同步的 Slack「同意放行」。折叠的评论不算；Slack 身份不明时请 admin 直接在 GitHub 留言。
+这一步不替代模块负责人批准。
+
+以下分流是老仓规则：
 
 - `blocking=false` → 进入审查(作者在本轮最终维护者集合中时不在审查前重复 hold，
   或已由集合成员 `released`)。维护者作者的 trigger、代码审查和
@@ -430,10 +452,27 @@ thread(已有 triage 标记回复、却再次处于未 resolve)= 人工翻案**,
 
 <!-- [MIVO-PATCH p2-blocking] 第 5、6 节：P0/P1/P2 报告并阻断，P3 不报；代修范围与合并门槛按 0 P0/P1/P2。 -->
 
+<!-- [MIVO-PATCH finding-contract] 交互审查与自动批次的 finding 契约放在第 6 节，不进第 5 节(第 5 节是服务器任务书原文)。 -->
+**Finding 契约**：等级只按第 5 节指向的 `mivo/config/severity.md` 判定，读不到该来源时只能记为
+`insufficient-evidence`，不得继续报 pass。每条候选 P0/P1/P2 必须同时写明触发条件、错误行为、实际影响、证据和
+`origin`。审查员必须主动回查调用链、支持场景、上层保护、PR 前后差异和反例；缺测试、违反规范、工具评分、
+重复意见、修复便宜或多数票都不能单独升级 P0-P3。`severity.md` 列出的「P2 必修的三类」(误导性测试、
+未达成的自定验收、声称做过却没做的验证)证实后必须按 P2 报，不因影响只在测试或流程层而降为 P3。
+本文其他段落里「记 P1」「按 P1 打回」的具体条款(夹带私货、讨论要求未落实、设计或界面证据等)只说明要查什么，
+等级一律按 `severity.md` 的实际影响重新判。
+
+**归属与证据状态**：`confirmed` 的 P0/P1/P2 进入阻断清单；`pre-existing` 的 P1/P2 单列不阻断，
+`pre-existing` 的 P0 仍阻断；`out-of-scope`、`rejected` 和 P3 走明确的非阻断输出路径；
+`insufficient-evidence`(含 confirmed / pre-existing 的严重度写错或缺失或四段证据与 `origin` 不全，
+以及 rejected / out-of-scope 缺可复核证据)单列为待核实并继续挡住 pass——
+结论记为 `inconclusive`，但不算作当前 PR 已确认的阻断 finding。摘要必须保留上述状态、理由和
+触发/影响/证据字段；自动轮次里每个 PR 的结果文件 `results/pr-<N>.json` 用 `findings` 数组
+携带这些字段，收尾时按 PR 号汇入本轮摘要。
+
 ### 6.1 通过:按作者策略合并
 
 同时满足才合:凭证/格式门过;维护者确认门 `blocking=false`;thread 全 resolve(triage 后);
-审查零 P0/P1/P2 且已复核;**CI 全部通过**(`pre-merge-check` 的 `ci.status=pass`,required 与
+审查零 P0/P1/P2、无待核实项(结论不是 `inconclusive`)且已复核;**CI 全部通过**(`pre-merge-check` 的 `ci.status=pass`,required 与
 非 required 一视同仁)。所有作者都运行:
 
 ```bash
@@ -450,7 +489,10 @@ node "<SKILL_ROOT>/scripts/pre-merge-check.mjs" <N> \
 在等哪些 check 跑完,跑绿后重跑 `pre-merge-check` 再合;`unknown` → CI 状态读取不完整,
 如实报告,不得当通过处理。
 
-逐项确认后按 `approvalPolicy` 分流:
+**新仓先分流**：`xindong/cindy-mivo-plugin` 到这里报告当前 head 的审查结论和欠缺的门禁，不替模块负责人批准、
+不直接合并、不跳过保护(`merge-reviewed-pr.mjs` 对这个仓直接停下)。若作者不是负责该模块的 admin，等模块负责人批准。
+合并伙伴使用审查机写入的 `mivo-review:merge-ready` 接单；本技能不自行写入它，也不写新仓工作流拥有的七个状态标签。
+其余仓逐项确认后按 `approvalPolicy` 分流:
 
 - **维护者作者**:最终重审通过后跑同一受保护脚本；`approval.status=exempt` 表示免独立 Approve（`approved=false`，不得捏造 review ID），然后进入 finish。非维护者：先完整回查是否已有另一位最终维护者集合成员对当前 PR 的有效 Approve；已有就复用该真实回执并进入合并，缺少才由另一位 viewer 运行受保护的 Approve 脚本,不得裸跑
   `gh pr review --approve`:

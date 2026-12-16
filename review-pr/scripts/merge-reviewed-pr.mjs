@@ -16,6 +16,7 @@ import {
   fetchMaintainerAuthority,
   evaluateMaintainerApprovalPolicy,
   loadRules,
+  MAINTAINER_SOURCE_REPO_ADMINS,
   readReviewIdentity,
   readReviewIdentityOrEmpty,
   evaluateMaintainerReview,
@@ -73,6 +74,10 @@ try {
   const { owner, repo } = parseRepo();
   const pr = parsePR(process.argv[2]);
   const slug = `${owner}/${repo}`;
+  // [MIVO-PATCH interactive-target] 维护者按本仓 admin 认的仓(新仓)由合并伙伴核对检查与模块负责人批准后合并,本脚本不合。
+  if (loadRules().maintainerSource === MAINTAINER_SOURCE_REPO_ADMINS) {
+    stop(pr, ['此仓的 PR 由合并伙伴核对检查与模块负责人审批要求后合并']);
+  }
   const lockToken = argValue('--lock-token');
   const expectedHead = argValue('--expected-head');
   const expectedBase = argValue('--expected-base');

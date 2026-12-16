@@ -82,6 +82,18 @@ test('readRouteConfig:令牌和仓名单缺一项都不分流;仓名不合法抛
   assert.throws(() => route.readRouteConfig({ REVIEW_PR_READ_TOKEN: 't', REVIEW_PR_READ_REPOS: 'o/r,not a repo' }), /REVIEW_PR_READ_REPOS/);
 });
 
+test('#58 SC5 新仓只在当前 App 安装对应的显式名单中走 App 读取', () => {
+  const oldRepo = 'xindong/mivo-canvas-plugin';
+  const newRepo = 'xindong/cindy-mivo-plugin';
+  const config = route.readRouteConfig({ REVIEW_PR_READ_TOKEN: 'fixture', REVIEW_PR_READ_REPOS: newRepo });
+  assert.equal(route.decideReadRoute(['api', `repos/${newRepo}/pulls/23/reviews`], { config }).route, 'app');
+  assert.equal(route.decideReadRoute(['api', `repos/${oldRepo}/pulls/23/reviews`], { config }).route, 'user');
+  assert.equal(route.decideReadRoute(['api', '-X', 'POST', `repos/${newRepo}/pulls/23/reviews`], { config }).route, 'user');
+  assert.equal(route.decideReadRoute(['pr', 'view', '23', '--repo', newRepo, '--json', 'mergeStateStatus'], { config }).route, 'user');
+  assert.equal(route.decideReadRoute(['api', '--method', 'GET', '--paginate', '--slurp', `repos/${newRepo}/collaborators`,
+    '-f', 'affiliation=all', '-f', 'permission=admin'], { config }).route, 'user');
+});
+
 test('readRouteConfig:REVIEW_PR_READ_ROUTES 只认 adminRead、secretsRead,其它词忽略且不报错', () => {
   const base = { REVIEW_PR_READ_TOKEN: 't', REVIEW_PR_READ_REPOS: 'o/r' };
   const routesOf = (value) => route.readRouteConfig(value === undefined ? base : { ...base, REVIEW_PR_READ_ROUTES: value }).routes;

@@ -45,6 +45,7 @@ import { createContextEvidence, loadCachedCode, sameCodeRevision, writeDiffFile 
 import { readPrDiff } from './pr-diff.mjs';
 import { FIX_WATCHDOG_MS } from './fix-session-state.mjs';
 import { MAINTAINER_SOURCE_REPO_ADMINS, profileFormatSections, shouldTriggerProductSignoff } from './lib.mjs';
+import { reviewRuleDocs } from './lib.mjs'; // [MIVO-PATCH interactive-target]
 
 // ── PR 提交规范与维护者 gate 配置：单一真相源在 Skill config/pr-rules.json ──
 // featureSections / bugfixSections 需与 .github/PULL_REQUEST_TEMPLATE.md 的必填段落
@@ -1783,6 +1784,8 @@ try {
     ok: true,
     pr,
     repo: { owner, repo },
+    // [MIVO-PATCH interactive-target] 交互审查先读的本仓规则(必读文件 + 规则表);Mini 与服务器设了目标仓,输出不变。
+    ...(process.env.REVIEW_PR_TARGET_REPO ? {} : { rules: reviewRuleDocs() }),
     evidence,
     cache,
     meta: {
