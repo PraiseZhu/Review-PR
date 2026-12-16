@@ -4050,6 +4050,52 @@ export function isAdminPermission(permission) {
 }
 
 /**
+ * [MIVO-PATCH team-admin-exempt] 单独读取单个作者对目标仓的 admin 权限。
+ * maintainerSource=repo-admins 下 collaborators 列表经 App 令牌只返回直接加进仓库的 admin，
+ * 经团队获得 admin 的作者通过本接口补判；bot 账号不查接口直接按非 admin 处理；
+ * 读取或解析失败按非 admin 处理并带 error 原因，不抛错。
+ */
+export function fetchRepoAuthorAdminPermission({ owner, repo, login, ghFn = gh } = {}) {
+  const normalizedOwner = String(owner ?? '').trim();
+  const normalizedRepo = String(repo ?? '').trim();
+  const actor = normalizeReviewActor(login);
+  const normalizedLogin = actor?.isBot ? '' : String(actor?.login ?? '').trim();
+  if (!normalizedOwner || !normalizedRepo || !normalizedLogin) {
+    return {
+      verified: false,
+      admin: false,
+      error: actor?.isBot ? `bot 账号 ${actor.key} 不作为仓库 admin 豁免` : '缺少目标仓库或作者登录名',
+    };
+  }
+  const repository = `${normalizedOwner}/${normalizedRepo}`;
+  let r;
+  try {
+    r = ghFn(
+      ['api', '--method', 'GET', `repos/${repository}/collaborators/${encodeURIComponent(normalizedLogin)}/permission`],
+      { allowFail: true, timeoutMs: 20_000 },
+    );
+  } catch (error) {
+    return { verified: false, admin: false, error: String(error?.message ?? error).slice(0, 200) };
+  }
+  if (!r || r.ok === false) {
+    const reason = String(r?.stderr ?? r?.stdout ?? '读取作者仓库权限失败').trim().slice(0, 200);
+    return { verified: false, admin: false, error: reason || '读取作者仓库权限失败' };
+  }
+  try {
+    const parsed = JSON.parse(String(r.stdout ?? ''));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { verified: false, admin: false, error: '作者仓库权限返回不是 JSON 对象' };
+    }
+    if (parsed.user && typeof parsed.user.type === 'string' && parsed.user.type !== 'User') {
+      return { verified: true, admin: false };
+    }
+    return { verified: true, admin: isAdminPermission(parsed) };
+  } catch (error) {
+    return { verified: false, admin: false, error: String(error?.message ?? error).slice(0, 200) };
+  }
+}
+
+/**
  * [MIVO-PATCH self-review] 审查账号(viewer)由本流程自动提交的 review:门禁打回、审查结论的
  * Approve / Request Changes。它们都带本流程的隐藏标记或「Mivo 自动审查」报告头。Mivo 的审查账号
  * 同时是维护者,而 review-only 下 PR 在自动 Approve 后继续开着,所以这些 review 不能当维护者确认:

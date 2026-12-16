@@ -1832,33 +1832,6 @@
    ]
   },
   {
-   "id": "context.gh.8bd03c9bb4",
-   "source": {
-    "file": "review-pr/scripts/context.mjs",
-    "callee": "gh",
-    "sig": "8bd03c9bb4",
-    "count": 1
-   },
-   "flows": [
-    "mini",
-    "server"
-   ],
-   "cases": [
-    {
-     "name": "sample",
-     "argv": [
-      "api",
-      "--method",
-      "GET",
-      "repos/xindong/mivo-canvas-plugin/collaborators/alice/permission"
-     ],
-     "expected": "app",
-     "serverRoute": "app",
-     "legacyServerRoute": "user"
-    }
-   ]
-  },
-  {
    "id": "context.ghJson.e3eff06b75",
    "source": {
     "file": "review-pr/scripts/context.mjs",
@@ -2561,6 +2534,33 @@
       "--method",
       "GET",
       "repos/xindong/mivo-canvas-plugin/collaborators/alice/permission"
+     ],
+     "expected": "app",
+     "serverRoute": "app",
+     "legacyServerRoute": "user"
+    }
+   ]
+  },
+  {
+   "id": "lib.ghFn.65d5d0f5b5",
+   "source": {
+    "file": "review-pr/scripts/lib.mjs",
+    "callee": "ghFn",
+    "sig": "65d5d0f5b5",
+    "count": 1
+   },
+   "flows": [
+    "mini",
+    "server"
+   ],
+   "cases": [
+    {
+     "name": "sample",
+     "argv": [
+      "api",
+      "--method",
+      "GET",
+      "repos/xindong/cindy-mivo-plugin/collaborators/alice/permission"
      ],
      "expected": "app",
      "serverRoute": "app",
@@ -4184,11 +4184,11 @@
    ]
   },
   {
-   "id": "pr-write-guard.api_gh.1c1a1a05bb",
+   "id": "pr-write-guard.api_gh.4960b3fcfc",
    "source": {
     "file": "review-pr/scripts/pr-write-guard.mjs",
     "callee": "api.gh",
-    "sig": "1c1a1a05bb",
+    "sig": "4960b3fcfc",
     "count": 1
    },
    "flows": [
@@ -4598,11 +4598,11 @@
    ]
   },
   {
-   "id": "request-changes-reviewed-pr.fetchRestPages.4c569e1df2",
+   "id": "request-changes-reviewed-pr.fetchRestPages.ca4fccab2f",
    "source": {
     "file": "review-pr/scripts/request-changes-reviewed-pr.mjs",
     "callee": "fetchRestPages",
-    "sig": "4c569e1df2",
+    "sig": "ca4fccab2f",
     "count": 1
    },
    "flows": [

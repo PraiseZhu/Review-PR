@@ -1,5 +1,5 @@
 // Bind each write in a multi-step action to the same lock, viewer, authority and head.
-import { gh, ghJson, assertActiveReviewLock, fetchMaintainerAuthority, evaluateMaintainerApprovalPolicy, isSignoffExemptAuthor, stateFile,
+import { gh, ghJson, assertActiveReviewLock, fetchMaintainerAuthority, evaluateMaintainerApprovalPolicy, isSignoffExemptAuthor, fetchRepoAuthorAdminPermission, MAINTAINER_SOURCE_REPO_ADMINS, stateFile,
   readReviewIdentity, normalizeReviewActor, reviewRecordActor, loadRules } from './lib.mjs';
 import { recordSelfWrite } from './self-write-receipts.mjs';
 
@@ -16,7 +16,7 @@ function isReviewWrite(args, { owner, repo, pr }) {
 }
 
 export function createPrWriteGuard(binding, dependencies = {}) {
-  const api = { gh, ghJson, assertActiveReviewLock, fetchMaintainerAuthority, evaluateMaintainerApprovalPolicy, isSignoffExemptAuthor, recordSelfWrite, readReviewIdentity, ...dependencies };
+  const api = { gh, ghJson, assertActiveReviewLock, fetchMaintainerAuthority, evaluateMaintainerApprovalPolicy, isSignoffExemptAuthor, fetchRepoAuthorAdminPermission, recordSelfWrite, readReviewIdentity, ...dependencies };
   const { owner, repo, pr, lockToken, expectedHead, expectedAuthorityDigest, purpose } = binding;
   if (!lockToken || !expectedHead || !expectedAuthorityDigest) throw new Error('写操作缺少 lock/head/authority 绑定');
   // 写前身份绑定按「当前实际写入账号」精确比较,不用别名集合:同一集合里换成另一个账号也算身份漂移。
@@ -50,12 +50,20 @@ export function createPrWriteGuard(binding, dependencies = {}) {
         + `viewer 期望 ${boundViewer ?? '(未绑定)'} 实际 ${viewer || '(empty)'}(维护者=${policy.viewerIsMaintainer},审查App=${policy.viewerIsReviewerApp},purpose=${purpose ?? 'default'})`
         + `${binding.expectedBaseRef ? `,base 期望 ${binding.expectedBaseRef} 实际 ${meta.baseRefName}` : ''}`);
     }
+    const isExemptByList = api.isSignoffExemptAuthor(meta.author?.login);
+    // [MIVO-PATCH team-admin-exempt] repo-admins 下补判经团队获得 admin 的作者，与 context 同口径。
+    let isExemptByRepoAdmin = false;
+    if ((purpose === 'hold' || purpose === 'signoff-notice') && !policy.authorIsMaintainer && !isExemptByList && authority?.source === MAINTAINER_SOURCE_REPO_ADMINS) {
+      const check = api.fetchRepoAuthorAdminPermission({ owner, repo, login: policy.authorActsAs ?? authorInput, ghFn: api.gh });
+      isExemptByRepoAdmin = check?.verified === true && check.admin === true;
+    }
     if (purpose === 'hold' && policy.authorIsMaintainer) throw new Error('维护者作者免前置确认门，拒绝 hold');
     // [MIVO-PATCH exempt-authors] 豁免名单作者同样免前置确认门。
-    if (purpose === 'hold' && api.isSignoffExemptAuthor(meta.author?.login)) throw new Error('豁免名单作者免前置确认门，拒绝 hold');
-    // [MIVO-PATCH signoff-mode] 通知 issue 只给免确认门的作者(维护者或豁免名单);受保护路径的确认 issue(protected-hold)
-    // 任何作者都开——它比 hold 更严,误用只会多等人工。上面两条 hold 拒绝保持不变。
-    if (purpose === 'signoff-notice' && !(policy.authorIsMaintainer || api.isSignoffExemptAuthor(meta.author?.login))) throw new Error('非豁免作者不发通知 issue，应走 hold');
+    if (purpose === 'hold' && isExemptByList) throw new Error('豁免名单作者免前置确认门，拒绝 hold');
+    if (purpose === 'hold' && isExemptByRepoAdmin) throw new Error('仓库 admin 作者免前置确认门，拒绝 hold');
+    // [MIVO-PATCH signoff-mode] 通知 issue 只给免确认门的作者(维护者、豁免名单或 repo-admins 下的仓库 admin);受保护路径的确认 issue(protected-hold)
+    // 任何作者都开——它比 hold 更严,误用只会多等人工。上面三条 hold 拒绝保持不变。
+    if (purpose === 'signoff-notice' && !(policy.authorIsMaintainer || isExemptByList || isExemptByRepoAdmin)) throw new Error('非豁免作者不发通知 issue，应走 hold');
     boundViewer = viewer;
     api.assertActiveReviewLock(lockToken);
     const startedAt = Date.now();
