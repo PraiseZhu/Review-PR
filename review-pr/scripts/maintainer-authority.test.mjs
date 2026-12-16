@@ -554,7 +554,7 @@ childProcess.spawnSync = (command, args, options) => {
   }
   if (args[0] === 'api' && args[1] === 'graphql') {
     const query = JSON.parse(options.input).query;
-    if (query.includes('reviewThreads(')) return done({ data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } } });
+    if (query.includes('reviewThreads(')) return done({ data: { repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: f.reviewThreads ?? [] } } } } });
     if (query.includes('defaultBranchRef') && !query.includes('pullRequest(')) return done({ data: { repository: { defaultBranchRef: { name: 'main' } } } });
     return done({ data: { viewer: { login: 'directadmin' }, repository: { defaultBranchRef: { name: 'main' }, pullRequest: { id: 'PR_fixture' } } } });
   }
@@ -586,6 +586,7 @@ childProcess.spawnSync = (command, args, options) => {
     if (endpoint.includes('/reviews/') && endpoint.endsWith('/dismissals') && method === 'PUT') {
       const reviewId = Number(endpoint.split('/reviews/')[1].split('/dismissals')[0]);
       f.reviews = (f.reviews ?? []).map((rev) => (rev.id === reviewId ? { ...rev, state: 'DISMISSED' } : rev));
+      f.dismissCalls = [...(f.dismissCalls ?? []), { reviewId, body: JSON.parse(options?.input ?? '{}') }];
       writeFileSync(process.env.TEAM_ADMIN_FIXTURE, JSON.stringify(f));
       return done({ id: reviewId, state: 'DISMISSED' });
     }
@@ -843,16 +844,184 @@ syncBuiltinESMExports();
       dismissOut.ok === true && JSON.stringify(dismissOut.dismissed) === '[901]' && dismissOut.dismissedCount === 1 && dismissOut.errors.length === 0,
       dismissRes.stdout);
 
-    // Mini 上线一次性唤醒：此前停在 format / maintainer-signoff 的 PR 会被标 retry 一次，进入换版后的下一轮审查
+    // Mini 上线一次性唤醒：此前停在 format / maintainer-signoff / changes-requested 的 PR 会被标 retry 一次，进入换版后的下一轮审查
     const wakeOut = toOutcomeWake({
-      roundState: { prs: { 42: { outcome: 'format' }, 43: { outcome: 'maintainer-signoff' }, 44: { outcome: 'review-only' } } },
+      roundState: { prs: { 42: { outcome: 'format' }, 43: { outcome: 'maintainer-signoff' }, 44: { outcome: 'review-only' }, 45: { outcome: 'changes-requested' } } },
       alreadyDone: false,
-      outcomes: ['format', 'maintainer-signoff'],
+      outcomes: ['format', 'maintainer-signoff', 'changes-requested'],
     });
-    eq('SC8: 一次性唤醒标记唤醒 format 与 maintainer-signoff，不动其它 outcome', wakeOut.wake, [42, 43]);
-    check('SC8: round.mjs 已登记 team-admin-exempt-wake.json 一次性唤醒',
-      readFileSync(fileURLToPath(new URL('../../mivo/prereview/round.mjs', import.meta.url)), 'utf8')
-        .includes("['team-admin-exempt-wake.json', { outcomes: ['format', 'maintainer-signoff'], event: 'wake-team-admin-exempt' }]"));
+    eq('SC8: 一次性唤醒标记唤醒 format / maintainer-signoff / changes-requested，不动其它 outcome', wakeOut.wake, [42, 43, 45]);
+    const roundSource = readFileSync(fileURLToPath(new URL('../../mivo/prereview/round.mjs', import.meta.url)), 'utf8');
+    check('SC8: round.mjs 已登记 team-admin-exempt-cr-wake.json 一次性唤醒（含 changes-requested）',
+      roundSource.includes("['team-admin-exempt-cr-wake.json', { outcomes: ['format', 'maintainer-signoff', 'changes-requested'], event: 'wake-team-admin-exempt-cr' }]"));
+    check('SC8: round.mjs executeGateAction 支持 dismiss-stale-format-review 动作',
+      roundSource.includes("case 'dismiss-stale-format-review':") && roundSource.includes("'--allow-same-head-format'"));
+
+    // SC8 真实路径：自发 format 门禁 CHANGES_REQUESTED（同 head）+ 1 条外部机器人未解决 thread
+    // → 前一轮已写成 changes-requested → 换版唤醒 → context 标出 staleFormatGateReviewIds 且不再判 review-changes-requested
+    // → decideGate 挂 dismiss-stale-format-review → dismiss-stale-reviews --gate-clean --allow-same-head-format 自动撤掉该 review（不靠作者推新提交）
+    const botThread = {
+      id: 'PRRT_bot_1',
+      isResolved: false,
+      isOutdated: false,
+      path: uiFile,
+      line: 1,
+      comments: {
+        pageInfo: { hasNextPage: false, endCursor: null },
+        nodes: [{
+          id: 'PRRC_bot_1',
+          author: { login: 'external-bot', __typename: 'Bot' },
+          body: 'Automated suggestion on error handling',
+          createdAt: '2026-12-16T00:02:00Z',
+          updatedAt: '2026-12-16T00:02:00Z',
+          url: 'https://github.com/o/r/pull/42#discussion_r1',
+        }],
+      },
+    };
+    const humanThread = {
+      id: 'PRRT_human_1',
+      isResolved: false,
+      isOutdated: false,
+      path: uiFile,
+      line: 1,
+      comments: {
+        pageInfo: { hasNextPage: false, endCursor: null },
+        nodes: [{
+          id: 'PRRC_human_1',
+          author: { login: 'directadmin', __typename: 'User' },
+          body: 'Please rename this variable',
+          createdAt: '2026-12-16T00:03:00Z',
+          updatedAt: '2026-12-16T00:03:00Z',
+          url: 'https://github.com/o/r/pull/42#discussion_r2',
+        }],
+      },
+    };
+    const writeRealPathFixture = ({ reviews = [staleFormatReview], reviewThreads = [botThread] } = {}) => writeFileSync(fixtureFile, JSON.stringify({
+      viewer: 'praisebuild[bot]',
+      diff: uiDiff,
+      files: [{ path: uiFile, additions: 1, deletions: 1 }],
+      reviews,
+      reviewThreads,
+      dismissCalls: [],
+      permissions: {
+        teamadmin: { ok: true, body: { permission: 'admin', role_name: 'admin', user: { login: 'teamadmin', type: 'User', permissions: { admin: true } } } },
+      },
+      meta: {
+        number: 42, title: 'fix: adjust toolbar spacing',
+        body: '## 改动与效果\n调整按钮间距\n\n## 验证\n单测通过\n\n## 风险与回滚\n低风险，可 revert',
+        state: 'OPEN', isDraft: false, mergedAt: null, createdAt: '2026-12-16T00:00:00Z',
+        headRefName: 'fix/toolbar', headRefOid: headSha, baseRefName: 'main', baseRefOid: baseSha,
+        isCrossRepository: false, author: { login: 'teamadmin' }, labels: [],
+        mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED', reviewDecision: 'CHANGES_REQUESTED',
+        url: 'https://github.com/o/r/pull/42',
+      },
+    }));
+
+    // 真实路径 A：有外部机器人未解决 thread 时，仍识别失效的同 head format CR 并由前置判门自动撤回
+    writeRealPathFixture({ reviews: [staleFormatReview], reviewThreads: [botThread] });
+    const realPathCtxRes = spawnSync(process.execPath, [fileURLToPath(new URL('./context.mjs', import.meta.url)), '42', '--lock-token', lockToken],
+      { cwd: repoRoot, env: appViewerEnv, encoding: 'utf8', windowsHide: true });
+    check('SC8 真实路径: context.mjs 退出码 0', realPathCtxRes.status === 0, realPathCtxRes.stdout + realPathCtxRes.stderr);
+    const realPathCtx = JSON.parse(realPathCtxRes.stdout);
+    eq('SC8 真实路径: context 标出失效的同 head format 门禁 CR id', realPathCtx.gate.staleFormatGateReviewIds, [901]);
+    check('SC8 真实路径: 不再把失效的 format 门禁 CR 判成 review-changes-requested',
+      realPathCtx.gate.blockClass === 'threads-unresolved' && realPathCtx.auto.action === 'review',
+      JSON.stringify({ blockClass: realPathCtx.gate.blockClass, auto: realPathCtx.auto }));
+    const realPathDecision = decideGate(realPathCtx);
+    check('SC8 真实路径: 判门进入 review（仅挂 bot-threads）且附带 dismiss-stale-format-review 动作',
+      realPathDecision.stage === 'review' &&
+      JSON.stringify(realPathDecision.pendingGates) === '["bot-threads"]' &&
+      realPathDecision.actions.some((a) => a.script === 'dismiss-stale-format-review'),
+      JSON.stringify(realPathDecision));
+
+    const staleDismissRes = spawnSync(process.execPath, [
+      fileURLToPath(new URL('./dismiss-stale-reviews.mjs', import.meta.url)),
+      '42', '--gate-clean', '--allow-same-head-format', '--lock-token', lockToken, '--expected-head', headSha,
+    ], { cwd: repoRoot, env: appViewerEnv, encoding: 'utf8', windowsHide: true });
+    check('SC8 真实路径: dismiss-stale-reviews --allow-same-head-format 退出码 0', staleDismissRes.status === 0, staleDismissRes.stdout + staleDismissRes.stderr);
+    const staleDismissOut = JSON.parse(staleDismissRes.stdout);
+    const afterDismissFixture = JSON.parse(readFileSync(fixtureFile, 'utf8'));
+    check('SC8 真实路径: 真实调用 PUT dismissals 撤掉同 head format CR #901',
+      staleDismissOut.ok === true && staleDismissOut.dismissedCount === 1 &&
+      Array.isArray(staleDismissOut.dismissed) && staleDismissOut.dismissed[0]?.id === 901 &&
+      afterDismissFixture.dismissCalls.length === 1 && afterDismissFixture.dismissCalls[0].reviewId === 901 &&
+      afterDismissFixture.reviews.find((r) => r.id === 901)?.state === 'DISMISSED',
+      staleDismissRes.stdout);
+
+    // 撤回后下一轮幂等：staleFormatGateReviewIds 为空，不再重复触发 dismiss
+    afterDismissFixture.meta.reviewDecision = 'APPROVED';
+    writeFileSync(fixtureFile, JSON.stringify(afterDismissFixture));
+    const afterDismissCtxRes = spawnSync(process.execPath, [fileURLToPath(new URL('./context.mjs', import.meta.url)), '42', '--lock-token', lockToken],
+      { cwd: repoRoot, env: appViewerEnv, encoding: 'utf8', windowsHide: true });
+    const afterDismissCtx = JSON.parse(afterDismissCtxRes.stdout);
+    eq('SC8 真实路径: 撤回后复跑 context 无残留 staleFormatGateReviewIds', afterDismissCtx.gate.staleFormatGateReviewIds, []);
+    check('SC8 真实路径: 撤回后判门不再重复附带 dismiss-stale-format-review',
+      !decideGate(afterDismissCtx).actions.some((a) => a.script === 'dismiss-stale-format-review'));
+
+    // 真实路径 B：即使 PR 上还有人类未解决 thread，判门拦在 threads-unresolved 时仍会先撤掉失效的 format 门禁 CR
+    writeRealPathFixture({ reviews: [staleFormatReview], reviewThreads: [humanThread] });
+    const humanThreadCtx = JSON.parse(spawnSync(process.execPath, [fileURLToPath(new URL('./context.mjs', import.meta.url)), '42', '--lock-token', lockToken],
+      { cwd: repoRoot, env: appViewerEnv, encoding: 'utf8', windowsHide: true }).stdout);
+    const humanThreadDecision = decideGate(humanThreadCtx);
+    check('SC8 人类 thread 场景: 保持 threads-unresolved 阻断，同时仍附带 dismiss-stale-format-review',
+      humanThreadDecision.outcome === 'threads-unresolved' &&
+      humanThreadDecision.actions.some((a) => a.script === 'dismiss-stale-format-review'),
+      JSON.stringify(humanThreadDecision));
+
+    // 安全边界 1：同 head 的内容审查 CHANGES_REQUESTED（无 gate-review kind=format 标记）绝不误撤、仍判 changes-requested
+    const contentCr = {
+      id: 902,
+      user: { login: 'praisebuild[bot]', type: 'Bot' },
+      state: 'CHANGES_REQUESTED',
+      commit_id: headSha,
+      submitted_at: '2026-12-16T00:06:00Z',
+      body: '## Findings\n\n[P1] 真实逻辑缺陷',
+    };
+    writeRealPathFixture({ reviews: [contentCr], reviewThreads: [botThread] });
+    const contentCrCtx = JSON.parse(spawnSync(process.execPath, [fileURLToPath(new URL('./context.mjs', import.meta.url)), '42', '--lock-token', lockToken],
+      { cwd: repoRoot, env: appViewerEnv, encoding: 'utf8', windowsHide: true }).stdout);
+    eq('SC8 安全边界: 同 head 内容审查 CR 不进 staleFormatGateReviewIds', contentCrCtx.gate.staleFormatGateReviewIds, []);
+    check('SC8 安全边界: 同 head 内容审查 CR 仍判 review-changes-requested 且不挂 dismiss 动作',
+      contentCrCtx.gate.blockClass === 'review-changes-requested' &&
+      decideGate(contentCrCtx).outcome === 'changes-requested' &&
+      !decideGate(contentCrCtx).actions.some((a) => a.script === 'dismiss-stale-format-review'));
+    const contentDismissRes = spawnSync(process.execPath, [
+      fileURLToPath(new URL('./dismiss-stale-reviews.mjs', import.meta.url)),
+      '42', '--gate-clean', '--allow-same-head-format', '--lock-token', lockToken, '--expected-head', headSha,
+    ], { cwd: repoRoot, env: appViewerEnv, encoding: 'utf8', windowsHide: true });
+    check('SC8 安全边界: dismiss-stale-reviews 不撤同 head 内容审查 CR（0 PUT）',
+      contentDismissRes.status === 0 && JSON.parse(contentDismissRes.stdout).dismissed === false &&
+      JSON.parse(readFileSync(fixtureFile, 'utf8')).dismissCalls.length === 0,
+      contentDismissRes.stdout);
+
+    // 安全边界 2：同 head 的 kind=security 门禁 CR 绝不被 --allow-same-head-format 撤掉
+    const securityGateCr = {
+      id: 903,
+      user: { login: 'praisebuild[bot]', type: 'Bot' },
+      state: 'CHANGES_REQUESTED',
+      commit_id: headSha,
+      submitted_at: '2026-12-16T00:07:00Z',
+      body: `<!-- review-pr:gate-review kind=security head=${headSha} -->\n\n命中凭证`,
+    };
+    writeRealPathFixture({ reviews: [securityGateCr], reviewThreads: [botThread] });
+    const secDismissRes = spawnSync(process.execPath, [
+      fileURLToPath(new URL('./dismiss-stale-reviews.mjs', import.meta.url)),
+      '42', '--gate-clean', '--allow-same-head-format', '--lock-token', lockToken, '--expected-head', headSha,
+    ], { cwd: repoRoot, env: appViewerEnv, encoding: 'utf8', windowsHide: true });
+    check('SC8 安全边界: --allow-same-head-format 不撤同 head kind=security CR（0 PUT）',
+      secDismissRes.status === 0 && JSON.parse(secDismissRes.stdout).dismissed === false &&
+      JSON.parse(readFileSync(fixtureFile, 'utf8')).dismissCalls.length === 0,
+      secDismissRes.stdout);
+
+    // 安全边界 3：--expected-head 不一致时 fail-closed 拒撤（exit 2，0 PUT）
+    writeRealPathFixture({ reviews: [staleFormatReview], reviewThreads: [botThread] });
+    const headMismatchRes = spawnSync(process.execPath, [
+      fileURLToPath(new URL('./dismiss-stale-reviews.mjs', import.meta.url)),
+      '42', '--gate-clean', '--allow-same-head-format', '--lock-token', lockToken, '--expected-head', 'c'.repeat(40),
+    ], { cwd: repoRoot, env: appViewerEnv, encoding: 'utf8', windowsHide: true });
+    check('SC8 安全边界: --expected-head 不一致时退出码 2 且 0 PUT',
+      headMismatchRes.status === 2 && JSON.parse(readFileSync(fixtureFile, 'utf8')).dismissCalls.length === 0,
+      headMismatchRes.stdout + headMismatchRes.stderr);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
