@@ -180,7 +180,7 @@ async function prepare() {
     if (focus.warning) state.warnings.push(focus.warning);
     state.focus = { ciCovered: focus.ciCovered };
     // 产品规则开关(lib/product-rules.mjs):读不到或不合法按 off 处理并告警;规则本身在下面拿到 diff 文件后再读。
-    const productRulesMode = loadProductRulesMode(profile.featuresFile);
+    const productRulesMode = loadProductRulesMode(profile.featuresFile, readFileSync, ctx.meta?.author);
     if (productRulesMode.warning) state.warnings.push(productRulesMode.warning);
     // 后来发现分桶开关(lib/report.mjs splitLateFindings):读不到或不合法按 off 处理并告警;未改动文件清单在下面算完范围后再定。
     const lateMode = loadLateFindingsMode(profile.featuresFile);

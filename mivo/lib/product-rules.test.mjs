@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   loadProductRulesMode, readProductRules, resolveLanding, toIssueState, toLandingRefs, toRuleHits, toProductRulesState,
-  toProductRulesPromptLines, toProductRulesFocusLine, toEvidencePaths, parseTopic, MAX_RULES,
+  toProductRulesPromptLines, toProductRulesFocusLine, toEvidencePaths, parseTopic, MAX_RULES, MAX_RULE_BYTES,
 } from './product-rules.mjs';
 
 const HEAD = 'h'.repeat(40);
@@ -121,11 +121,41 @@ test('readProductRules:编号重复、缺字段、编号不合法给 warning 不
   assert.ok(!r.rules.some((x) => x.id === 'bad-id'));
 });
 
-test('readProductRules:超过 64 条截断并给 warning;没有目录 = absent;读不到 = invalid', () => {
-  const many = `# 多\n\n> 适用：x\n\n## 产品规则\n\n${Array.from({ length: MAX_RULES + 6 }, (_, i) => `### MANY-${i + 1} 第 ${i + 1} 条\n- 规则：r\n- 来源：o/r#1 D1\n- 落地：已有行为\n- 验收：手测\n`).join('\n')}`;
-  const r = readProductRules({ head: HEAD, gitFn: fakeGit({ 'docs/product-rules/many.md': many }).gitFn });
-  assert.equal(r.rules.length, MAX_RULES);
-  assert.ok(r.warnings.some((w) => w.code === 'too-many-rules'));
+function manyRules(count, text = 'r') {
+  const files = {};
+  for (let start = 0; start < count; start += 50) {
+    const length = Math.min(50, count - start);
+    const rules = Array.from({ length }, (_, i) =>
+      `### MANY-${start + i + 1} 条目\n- 规则：${text}\n- 来源：o/r#1 D1\n- 落地：已有行为\n- 验收：手测\n`);
+    files[`docs/product-rules/topic-${start / 50}.md`] = `# 专题\n\n> 适用：x\n\n## 产品规则\n\n${rules.join('\n')}`;
+  }
+  return readProductRules({ head: HEAD, gitFn: fakeGit(files).gitFn });
+}
+
+test('readProductRules:跨专题的 100 条规则合计超过 64 KiB 仍完整读取', () => {
+  const r = manyRules(100, '规'.repeat(250));
+  assert.deepEqual(r.warnings, []);
+  assert.deepEqual(r.rules.map((rule) => rule.id), Array.from({ length: 100 }, (_, i) => `MANY-${i + 1}`));
+});
+
+test('readProductRules:第 256 条保留,第 257 条才触发截断告警', () => {
+  assert.equal(MAX_RULES, 256);
+  const full = manyRules(256);
+  assert.equal(full.rules.length, 256);
+  assert.deepEqual(full.warnings, []);
+  const over = manyRules(257);
+  assert.deepEqual(over.rules, full.rules);
+  assert.deepEqual(over.warnings.map((w) => w.code), ['too-many-rules']);
+});
+
+test('readProductRules:每个专题未超限但规则合计超过 256 KiB 时仍告警', () => {
+  assert.equal(MAX_RULE_BYTES, 262144);
+  const r = manyRules(100, '规'.repeat(1000));
+  assert.ok(r.rules.length >= 50 && r.rules.length < 100);
+  assert.deepEqual(r.warnings.map((w) => w.code), ['rules-too-large']);
+});
+
+test('readProductRules:没有目录 = absent;读不到 = invalid', () => {
   assert.deepEqual(readProductRules({ head: HEAD, gitFn: fakeGit({}).gitFn }), { status: 'absent', topics: [], rules: [], warnings: [] });
   const broken = readProductRules({ head: HEAD, gitFn: fakeGit({}, { failTree: true }).gitFn });
   assert.equal(broken.status, 'invalid');
@@ -237,4 +267,27 @@ test('loadProductRulesMode:没有块为 off 不告警;不合法为 off 并告警
     assert.match(out.warning, /产品规则按 off 处理/, bad);
   }
   assert.match(loadProductRulesMode('f', () => { throw new Error('ENOENT'); }).warning, /读不到或不合法/);
+});
+
+test('loadProductRulesMode:仅完整匹配名单的作者沿用配置模式,未配置名单时兼容原行为', () => {
+  for (const mode of ['observe', 'enforce']) {
+    const read = () => JSON.stringify({ productRules: { mode, onlyAuthors: ['PraiseZhu', 'praise-qa[bot]'] } });
+    for (const author of ['PraiseZhu', 'PRAISEZHU', 'praise-qa[bot]', 'Praise-QA[BOT]']) {
+      assert.deepEqual(loadProductRulesMode('f', read, author), { mode, warning: null });
+    }
+    for (const author of ['example-user', 'praise-qa', 'PraiseZhu-extra', '', ' ', null, undefined]) {
+      assert.deepEqual(loadProductRulesMode('f', read, author), { mode: 'off', warning: null });
+    }
+    assert.deepEqual(loadProductRulesMode('f', () => JSON.stringify({ productRules: { mode } })), { mode, warning: null });
+  }
+});
+
+test('loadProductRulesMode:显式空名单不放行任何人,错误名单按 off 告警', () => {
+  const load = (onlyAuthors) => loadProductRulesMode('f', () => JSON.stringify({ productRules: { mode: 'enforce', onlyAuthors } }), 'example-user');
+  assert.deepEqual(load([]), { mode: 'off', warning: null });
+  for (const invalid of [null, 'example-user', ['example-user', 1], [' ']]) {
+    const result = load(invalid);
+    assert.equal(result.mode, 'off');
+    assert.match(result.warning, /onlyAuthors/);
+  }
 });

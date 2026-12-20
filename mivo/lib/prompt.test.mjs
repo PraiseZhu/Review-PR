@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildReviewPrompt, loadReviewSpec, deferralSection, SEVERITY, SEVERITY_FILE, SEVERITY_VERSION, severityVersionOf, PRODUCT_INTENT, toRuleMapPlan, matchesRulePath, buildSpecManifest, specDigestOf } from './prompt.mjs';
 import { buildVerifyPrompt } from './verify.mjs';
+import { loadProductRulesMode } from './product-rules.mjs';
 import { SKILL_ROOT } from './common.mjs';
 import { loadFocusConfig, toFocusLines } from './focus.mjs';
 
@@ -483,6 +484,34 @@ test('产品规则 observe:「产品规则」一节在审查重点之后、规�
     assert.match(text, /观察模式\*\*:违反规则只写进对照/);
     assert.match(text, /- KEY-1「引导卡挡住画布」· 生效/);
     assert.match(text, /`docs\/product-rules\/other.md`「其他」· 适用:改别的 · 规则:OTH-1\(生效\)/);
+  }
+});
+
+const newRepoFeatures = join(SKILL_ROOT, 'mivo', 'config', 'repos', 'xindong__cindy-mivo-plugin', 'review-features.json');
+
+test('新仓仅本人和代理启用 enforce:违反生效规则且未改该规则时按分级出 finding', () => {
+  assert.deepEqual(JSON.parse(readFileSync(newRepoFeatures, 'utf8')).productRules.onlyAuthors, ['PraiseZhu', 'praise-qa[bot]']);
+  for (const author of ['PraiseZhu', 'pRaIsEzHu', 'praise-qa[bot]', 'PRAISE-QA[BOT]', 'app/praise-qa']) {
+    const { mode, warning } = loadProductRulesMode(newRepoFeatures, readFileSync, author);
+    assert.equal(warning, null);
+    assert.equal(mode, 'enforce');
+    const text = prompt('standard', { repo: 'xindong/cindy-mivo-plugin', productRules: PRODUCT_RULES(mode) });
+    assert.match(text, /违反生效规则、而且本 PR 没有改这条规则时,按「分级」出 finding/);
+    assert.doesNotMatch(text, /本轮是观察模式/);
+  }
+});
+
+test('新仓名单外、空白或缺失作者:各档任务书与关闭产品规则逐字一致', () => {
+  const repo = 'xindong/cindy-mivo-plugin';
+  for (const author of ['example-user', 'example-app[bot]', 'app/example-app', 'praise-qa', '', ' ', null, undefined]) {
+    const { mode, warning } = loadProductRulesMode(newRepoFeatures, readFileSync, author);
+    assert.equal(warning, null);
+    assert.equal(mode, 'off');
+    for (const tier of ['light', 'standard', 'heavy']) {
+      const text = prompt(tier, { repo, productRules: PRODUCT_RULES(mode) });
+      assert.equal(text, prompt(tier, { repo, productRules: PRODUCT_RULES('off') }));
+      assert.equal(text, prompt(tier, { repo }));
+    }
   }
 });
 
