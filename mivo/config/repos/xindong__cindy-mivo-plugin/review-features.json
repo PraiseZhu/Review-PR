@@ -23,7 +23,7 @@
     "maxChangedLines": 400
   },
   "productRules": {
-    "mode": "observe"
+    "mode": "enforce"
   },
   "lateFindings": {
     "mode": "enforce"

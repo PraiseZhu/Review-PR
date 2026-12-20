@@ -14,8 +14,8 @@ import { LEGACY_PROFILE } from './repo-profile.mjs';
 
 export const PRODUCT_RULES_MODES = ['off', 'observe', 'enforce'];
 export const PRODUCT_RULES_DIR = LEGACY_PROFILE.paths.productRulesDir;
-export const MAX_RULES = 64;
-export const MAX_RULE_BYTES = 64 * 1024;
+export const MAX_RULES = 256;
+export const MAX_RULE_BYTES = 256 * 1024;
 const MAX_FILE_BYTES = 256 * 1024;
 const MAX_FILES = 32;
 const REGULAR_MODES = ['100644', '100755'];
