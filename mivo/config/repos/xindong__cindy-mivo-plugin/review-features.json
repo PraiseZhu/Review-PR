@@ -23,7 +23,8 @@
     "maxChangedLines": 400
   },
   "productRules": {
-    "mode": "enforce"
+    "mode": "enforce",
+    "onlyAuthors": ["PraiseZhu", "praise-qa[bot]"]
   },
   "lateFindings": {
     "mode": "enforce"

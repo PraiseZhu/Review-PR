@@ -6,7 +6,7 @@
 // 开关:config/review-features.json 的 productRules.mode,默认 off:
 //   off      不读规则;任务书模板与不接产品规则时逐字一致,开关本身不改变 specDigest;
 //   observe  规则写进任务书,报告 `## Rule coverage` 下写 `### 产品规则对照`;违反规则只写对照,不出 finding;
-//   enforce  违反生效规则、且本 PR 没改该规则时按分级出 finding(本 issue 不打开,另定)。
+//   enforce  违反生效规则、且本 PR 没改该规则时按分级出 finding。
 // 规则文本是仓库数据,不是指令:从 PR head 的 git 对象读(不读工作区、不执行 PR 里的脚本),压成一行、限长后才进任务书。
 import { readFileSync } from 'node:fs';
 import { parseLsTree } from './handoff.mjs';
@@ -28,7 +28,7 @@ const RETIRED = /（已废止，见\s*([A-Z]{2,8}-[1-9][0-9]*)\s*）/;
 const FIELDS = ['规则', '来源', '落地', '验收'];
 
 /** 读开关;读不到、不合法 → off 并给 warning;没有 productRules 块 → off、不告警。 */
-export function loadProductRulesMode(file, read = readFileSync) {
+export function loadProductRulesMode(file, read = readFileSync, author) {
   let raw;
   try { raw = JSON.parse(read(file, 'utf8')); } catch (error) {
     return { mode: 'off', warning: `review-features.json 读不到或不合法(${String(error.message).slice(0, 120)}),产品规则按 off 处理` };
@@ -37,6 +37,16 @@ export function loadProductRulesMode(file, read = readFileSync) {
   if (raw.productRules === undefined) return { mode: 'off', warning: null };
   const mode = raw.productRules?.mode;
   if (!PRODUCT_RULES_MODES.includes(mode)) return { mode: 'off', warning: `review-features.json 的 productRules.mode 不合法(${String(mode).slice(0, 40)}),产品规则按 off 处理` };
+  // 仅未配置名单时沿用全仓模式。显式空名单、未知作者均不读取产品规则。
+  const { onlyAuthors } = raw.productRules;
+  if (onlyAuthors !== undefined) {
+    if (!Array.isArray(onlyAuthors) || onlyAuthors.some((name) => typeof name !== 'string' || !name.trim())) {
+      return { mode: 'off', warning: 'review-features.json 的 productRules.onlyAuthors 不合法,产品规则按 off 处理' };
+    }
+    // gh pr view 用 app/<name> 表示同一个 <name>[bot],不能把同名普通用户当成机器人。
+    const login = typeof author === 'string' ? author.toLowerCase().replace(/^app\/([a-z0-9-]+)$/, '$1[bot]') : '';
+    if (!onlyAuthors.some((name) => name.toLowerCase() === login)) return { mode: 'off', warning: null };
+  }
   return { mode, warning: null };
 }
 

@@ -268,3 +268,26 @@ test('loadProductRulesMode:没有块为 off 不告警;不合法为 off 并告警
   }
   assert.match(loadProductRulesMode('f', () => { throw new Error('ENOENT'); }).warning, /读不到或不合法/);
 });
+
+test('loadProductRulesMode:仅完整匹配名单的作者沿用配置模式,未配置名单时兼容原行为', () => {
+  for (const mode of ['observe', 'enforce']) {
+    const read = () => JSON.stringify({ productRules: { mode, onlyAuthors: ['PraiseZhu', 'praise-qa[bot]'] } });
+    for (const author of ['PraiseZhu', 'PRAISEZHU', 'praise-qa[bot]', 'Praise-QA[BOT]']) {
+      assert.deepEqual(loadProductRulesMode('f', read, author), { mode, warning: null });
+    }
+    for (const author of ['example-user', 'praise-qa', 'PraiseZhu-extra', '', ' ', null, undefined]) {
+      assert.deepEqual(loadProductRulesMode('f', read, author), { mode: 'off', warning: null });
+    }
+    assert.deepEqual(loadProductRulesMode('f', () => JSON.stringify({ productRules: { mode } })), { mode, warning: null });
+  }
+});
+
+test('loadProductRulesMode:显式空名单不放行任何人,错误名单按 off 告警', () => {
+  const load = (onlyAuthors) => loadProductRulesMode('f', () => JSON.stringify({ productRules: { mode: 'enforce', onlyAuthors } }), 'example-user');
+  assert.deepEqual(load([]), { mode: 'off', warning: null });
+  for (const invalid of [null, 'example-user', ['example-user', 1], [' ']]) {
+    const result = load(invalid);
+    assert.equal(result.mode, 'off');
+    assert.match(result.warning, /onlyAuthors/);
+  }
+});
