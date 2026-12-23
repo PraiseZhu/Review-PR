@@ -91,7 +91,8 @@ function isManagedPath(p) {
   });
 }
 
-try {
+// [MIVO-PATCH cli-output]
+function main() {
   const scan = process.argv.includes('--scan');
   const prArg = argAfter('--pr');
   const dryRun = process.argv.includes('--dry-run');
@@ -193,11 +194,11 @@ try {
       ['pr', 'view', String(prNumber), '--repo', slug, '--json', 'state,headRefName'],
       { allowFail: true, timeoutMs: GH_TIMEOUT },
     );
-    if (!v.ok) fail(`gh pr view #${prNumber} 失败: ${v.stderr.trim().slice(0, 200)}`);
+    if (!v.ok) throw new Error(`gh pr view #${prNumber} 失败: ${v.stderr.trim().slice(0, 200)}`);
     const info = JSON.parse(v.stdout);
     if (info.state === 'OPEN') {
       print({ ok: true, mode: 'pr', pr: prNumber, state: 'OPEN', removedWorktrees: [], deletedBranches: [], skipped: [{ reason: 'PR 仍 open,不回收' }] });
-      process.exit(0);
+      return 0;
     }
     targetBranches = new Set([info.headRefName, `pr-${prNumber}`]);
   }
@@ -322,7 +323,11 @@ try {
     ...(detachedManaged.length ? { detachedManaged, detachedNote: 'detached worktree 无法映射到 PR,只报告不回收' } : {}),
     errors,
   });
-  process.exit(errors.length ? 1 : 0);
+  return errors.length ? 1 : 0;
+}
+
+try {
+  process.exitCode = main() ?? 0;
 } catch (e) {
   fail(e);
 }

@@ -42,7 +42,7 @@ try {
   const dryRun = process.argv.includes('--dry-run');
   const pfIdx = process.argv.indexOf('--payload-file');
   const payloadSrc = pfIdx >= 0 ? process.argv[pfIdx + 1] : null;
-  if (!payloadSrc) fail('--payload-file 必填(threads[].id + reply)');
+  if (!payloadSrc) throw new Error('--payload-file 必填(threads[].id + reply)'); // [MIVO-PATCH cli-output]
   const payload = JSON.parse(readFileSync(payloadSrc === '-' ? 0 : payloadSrc, 'utf8'));
   const wanted = (payload?.threads ?? []).filter((t) => t?.id && (t?.reply ?? '').trim() !== '');
   const rejected = (payload?.threads ?? []).filter((t) => !t?.id || (t?.reply ?? '').trim() === '')

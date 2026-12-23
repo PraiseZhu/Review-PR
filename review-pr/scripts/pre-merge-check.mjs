@@ -489,7 +489,7 @@ try {
     canMerge: finalCanMerge,
     note: '2026-10-21 维护者决定：维护者作者免另一位维护者独立 Approve，不启用 approval-exempt admin route。非维护者仍须先由另一位最终维护者集合成员通过 approve-reviewed-pr.mjs 提交 Approve。所有 merge route 都必须绑定 expectedHead 与 expectedAuthorityDigest。authority 读取失败/变化、head 变化、CI 非 pass、thread 未 resolve、机器人静默期未过、stale rebase、受保护路径或 GitHub 规则阻塞都不得 bypass。selfFixAuthors 只影响代修,不提供 self-merge 权限。',
   });
-  process.exit(finalCanMerge ? 0 : 2);
+  process.exitCode = finalCanMerge ? 0 : 2; // [MIVO-PATCH cli-output]
 } catch (e) {
   fail(e);
 }

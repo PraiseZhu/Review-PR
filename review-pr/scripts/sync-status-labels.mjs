@@ -42,7 +42,8 @@ function splitList(s) {
   return String(s ?? '').split(',').map((x) => x.trim()).filter(Boolean);
 }
 
-try {
+// [MIVO-PATCH cli-output]
+function main() {
   const pr = parsePR(process.argv[2]);
   const { owner, repo } = parseRepo();
   const dryRun = hasFlag('--dry-run');
@@ -51,7 +52,7 @@ try {
 
   if (!cfg.enabled) {
     print({ ok: true, pr, skipped: 'disabled', note: '展示标签已在 pr-rules.json statusLabels.enabled 关闭,不做任何标签操作' });
-    process.exit(0);
+    return 0;
   }
   if (!clearStatus && process.argv.indexOf('--desired') < 0) {
     throw new Error('需要 --desired "<逗号分隔>"(照抄 context.mjs 的 statusLabels.desired;一个都不该挂时显式传空串),或 --clear-status');
@@ -94,6 +95,10 @@ try {
     note: '展示标签只做展示:errors 非空 = 有标签没贴上 / 没摘掉,如实写一行进汇总即可,不进「⚠️ 异常」组、不改变任何门的判定。报错照抄原文第一行,别概括成「无权限」(见 SKILL 3.4 的排查纪律)',
   };
   print(errors.length ? { ...out, warning: `展示标签同步不完整:${errors[0]}` } : out);
+}
+
+try {
+  process.exitCode = main() ?? 0;
 } catch (e) {
   fail(e);
 }

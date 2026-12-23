@@ -51,10 +51,11 @@ function toWriteError(action, error) {
 
 function stop(pr, failedChecks, extra = {}) {
   print({ ok: true, pr, submitted: false, failedChecks, reason: failedChecks.join(';'), ...extra });
-  process.exit(2);
+  return 2;
 }
 
-try {
+// [MIVO-PATCH cli-output]
+function main() {
   const { owner, repo } = parseRepo();
   const pr = parsePR(process.argv[2]);
   const slug = `${owner}/${repo}`;
@@ -74,7 +75,7 @@ try {
   if (!expectedAuthorityDigest) initialFailures.push('缺少 --expected-authority-digest');
   if (!bodyFile) initialFailures.push('缺少 --body-file');
   if (body.length < 4) initialFailures.push('Request Changes 正文过短');
-  if (initialFailures.length) stop(pr, initialFailures);
+  if (initialFailures.length) return stop(pr, initialFailures);
   if (gateKind) body += `\n\n${gateReviewMarker(gateKind, expectedHead)}`;
   const marker = comments.length ? findingsMarker(expectedHead, body, comments) : null;
   if (marker) body += `\n\n${marker}`;
@@ -106,11 +107,11 @@ try {
   }
   if (policy.viewerIsAuthor && !commentOnly) failedChecks.push('GitHub 不允许给自己的 PR 提 Request Changes；问题 thread 可显式用 --comment-only');
   if (commentOnly && !comments.length) failedChecks.push('--comment-only 必须附带实际问题 thread');
-  if (failedChecks.length) stop(pr, failedChecks, { approvalPolicy: policy });
+  if (failedChecks.length) return stop(pr, failedChecks, { approvalPolicy: policy });
 
   if (dryRun) {
     print({ ok: true, pr, submitted: false, dryRun: true, expectedHead, approvalPolicy: policy, body, comments, event: commentOnly ? 'COMMENT' : 'REQUEST_CHANGES' });
-    process.exit(0);
+    return 0;
   }
 
   assertActiveReviewLock(lockToken);
@@ -136,7 +137,7 @@ try {
     finalFailures.push(`写操作前 head 已变化:${expectedHead} → ${freshMeta.headRefOid ?? '(empty)'}`);
   }
   if (freshPolicy.viewerIsAuthor && !commentOnly) finalFailures.push('写操作前变成自己的 PR');
-  if (finalFailures.length) stop(pr, finalFailures, { approvalPolicy: freshPolicy });
+  if (finalFailures.length) return stop(pr, finalFailures, { approvalPolicy: freshPolicy });
 
   assertActiveReviewLock(lockToken);
   const write = createPrWriteGuard({ owner, repo, pr, lockToken, expectedHead, expectedAuthorityDigest, expectedViewer: freshViewer, purpose: 'review', reviewerApps });
@@ -170,19 +171,23 @@ try {
           input: JSON.stringify({ ...comment, commit_id: expectedHead, body: `${comment.body}\n\n${fileMarker}` }), timeoutMs: 60_000,
         }).stdout);
       } catch (error) {
-        stop(pr, [toWriteError('提交文件级 thread', error).message], { reviewId: review.id, partial: true, threadUrls });
+        return stop(pr, [toWriteError('提交文件级 thread', error).message], { reviewId: review.id, partial: true, threadUrls });
       }
     }
     if (posted.html_url) threadUrls.push(posted.html_url);
   }
   if (lineComments.length) {
     const reviewComments = fetchRestPages(`repos/${slug}/pulls/${pr}/reviews/${review.id}/comments`);
-    if (reviewComments.length < lineComments.length) stop(pr, ['GitHub 未返回全部行内 thread'], { partial: true, reviewId: review.id });
+    if (reviewComments.length < lineComments.length) return stop(pr, ['GitHub 未返回全部行内 thread'], { partial: true, reviewId: review.id });
     threadUrls.push(...reviewComments.map((comment) => comment.html_url).filter(Boolean));
   }
   print({ ok: true, pr, submitted: true, alreadySubmitted: Boolean(existing), action: commentOnly ? 'comment-findings' : 'request-changes',
     expectedHead, reviewId: review.id, reviewUrl: review.html_url, threadUrls, approvalPolicy: freshPolicy });
-  process.exit(0);
+  return 0;
+}
+
+try {
+  process.exitCode = main() ?? 0;
 } catch (error) {
   fail(new Error(scrubSecrets(error?.message ?? error)));
 }

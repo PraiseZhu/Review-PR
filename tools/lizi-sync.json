@@ -75,7 +75,16 @@
     "review-pr/scripts/signoff-hold.mjs",
     "review-pr/scripts/signoff-release.mjs",
     "review-pr/scripts/target-branch-reminder.mjs",
-    "review-pr/scripts/target-branch-reminder.test.mjs"
+    "review-pr/scripts/target-branch-reminder.test.mjs",
+    "review-pr/scripts/checkout.mjs",
+    "review-pr/scripts/cleanup.mjs",
+    "review-pr/scripts/finish-reviewed-pr.mjs",
+    "review-pr/scripts/fix-worktree-cleanup.mjs",
+    "review-pr/scripts/post-merge-sweep.mjs",
+    "review-pr/scripts/refresh-lock.mjs",
+    "review-pr/scripts/resolve-threads.mjs",
+    "review-pr/scripts/sync-status-labels.mjs",
+    "review-pr/scripts/typecheck-merged.mjs"
   ],
   "added": [
     "review-pr/config/repos/xindong__cindy-mivo-plugin/pr-rules.json",
@@ -118,6 +127,7 @@
     "review-pr/scripts/semgrep-limits.test.mjs",
     "review-pr/scripts/signoff-identity.test.mjs",
     "review-pr/scripts/signoff-release.hold-gap.test.mjs",
-    "review-pr/scripts/vendor/gh-app-classify.mjs"
+    "review-pr/scripts/vendor/gh-app-classify.mjs",
+    "review-pr/tests/cli-output.test.mjs"
   ]
 }

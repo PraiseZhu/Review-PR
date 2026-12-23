@@ -1560,26 +1560,30 @@ function writeResult(result) {
 
 // ── 入口 ───────────────────────────────────────────────────────────────────
 const phase = process.argv[2];
-if (!WORK) { console.error('缺少 MIVO_REVIEW_WORK'); process.exit(2); }
-const phases = { prepare, deps, codex, publish };
-if (!phases[phase]) { console.error(`用法: review.mjs <${Object.keys(phases).join('|')}>`); process.exit(2); }
-if (phase !== 'publish' || existsSync(STATE_FILE)) {
+async function main() {
+  if (!WORK) { console.error('缺少 MIVO_REVIEW_WORK'); return 2; }
+  const phases = { prepare, deps, codex, publish };
+  if (!phases[phase]) { console.error(`用法: review.mjs <${Object.keys(phases).join('|')}>`); return 2; }
+  if (phase !== 'publish' || existsSync(STATE_FILE)) {
+    try {
+      const targetRepo = phase === 'prepare' ? process.env.INPUT_TARGET_REPO : loadState().input.targetRepo;
+      profile = loadRepoProfile(targetRepo, { rulesFile: process.env.MIVO_REVIEW_RULES_FILE, featuresFile: process.env.MIVO_REVIEW_FEATURES_FILE });
+    } catch (error) {
+      console.error(`[review ${phase}] ${error.message}`);
+      return 1;
+    }
+  }
   try {
-    const targetRepo = phase === 'prepare' ? process.env.INPUT_TARGET_REPO : loadState().input.targetRepo;
-    profile = loadRepoProfile(targetRepo, { rulesFile: process.env.MIVO_REVIEW_RULES_FILE, featuresFile: process.env.MIVO_REVIEW_FEATURES_FILE });
+    await phases[phase]();
   } catch (error) {
     console.error(`[review ${phase}] ${error.message}`);
-    process.exit(1);
+    // prepare/deps/codex 的异常都落进 state,由 publish 统一产出结果;publish 自己的异常写 error 结果。
+    if (phase !== 'publish' && existsSync(STATE_FILE)) {
+      const state = readJson(STATE_FILE, null);
+      if (state && state.phase !== 'done-early') finishEarly(state, 'error', `${phase} 异常:${error.message}`, true);
+    }
+    return phase === 'publish' ? 1 : 0;
   }
 }
-try {
-  await phases[phase]();
-} catch (error) {
-  console.error(`[review ${phase}] ${error.message}`);
-  // prepare/deps/codex 的异常都落进 state,由 publish 统一产出结果;publish 自己的异常写 error 结果。
-  if (phase !== 'publish' && existsSync(STATE_FILE)) {
-    const state = readJson(STATE_FILE, null);
-    if (state && state.phase !== 'done-early') finishEarly(state, 'error', `${phase} 异常:${error.message}`, true);
-  }
-  process.exitCode = phase === 'publish' ? 1 : 0;
-}
+
+process.exitCode = await main() ?? 0;

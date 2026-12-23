@@ -112,9 +112,9 @@ export async function runCheck({ env = process.env, runModel = runCodex, runCmd 
   } finally { rmSync(tmpRoot, { recursive: true, force: true }); }
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+async function main() {
   const out = process.env.MIVO_MODEL_CHECK_OUT;
-  if (!out) { console.error('缺少 MIVO_MODEL_CHECK_OUT'); process.exit(1); }
+  if (!out) { console.error('缺少 MIVO_MODEL_CHECK_OUT'); process.exitCode = 1; return; }
   mkdirSync(out, { recursive: true });
   let result;
   try { result = await runCheck(); } catch (error) {
@@ -122,4 +122,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
   }
   writeJson(join(out, 'check.json'), result);
   console.log(`${result.ok ? 'ok' : 'failed'}: ${result.reason}`);
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+  await main();
 }

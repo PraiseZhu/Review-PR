@@ -23,6 +23,7 @@
 
 | 编号 | 改了什么 | 文件 | 为什么 |
 |---|---|---|---|
+| cli-output | 输出后设置退出码并返回，保留提前退出和错误处理 | `scripts/lib.mjs`、`scripts/pre-merge-check.mjs` 等命令入口、`scripts/reviewer-app-pre-merge.test.mjs`、`tests/cli-output.test.mjs` | 强制退出会截断管道中的大 JSON，导致调用方解析失败（#306） |
 | config | 取值换成 Mivo；去掉 Cindy 的人名、群 ID、名录仓；规则文档门 `signoffGate.rules.paths` 加 `docs/product-rules/`（#187）；新增 `convergeFuse`（审查熔断，只由 `mivo/` 读，上游脚本不消费，#209；`convergeFuse.notify` 熔断飞书私聊，#210） | `config/pr-rules.json` | Mivo 自己的路径、名单和门槛；产品规则是审查依据，改规则要维护者确认 |
 | maintainer-allowlist | `maintainerSource=allowlist` 时维护者只取 `maintainerAllowlist`，不读 CODEOWNERS；每个成员都要核实对仓库有 write 及以上权限，digest 绑定成员和权限 | `scripts/lib.mjs` | Mivo 的 CODEOWNERS 根 Team（`@xindong/art-support`）与维护者对不上 |
 | exempt-authors | 新增 `signoffGate.exemptAuthors`：名单作者免审查前的维护者确认门；hold 写操作同样拒绝(通知用途除外,见 signoff-mode)。2026-10-21 起 zhongxingtian-ai 已加入 `maintainerAllowlist`，放行权见 maintainer-author-exempt | `scripts/lib.mjs`、`scripts/context.mjs`、`scripts/pr-write-guard.mjs` | 当时豁免名单和放行名单要分开；2026-10-21 已把第四人升为完整维护者 |

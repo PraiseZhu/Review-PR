@@ -33,7 +33,7 @@ export function isWrite(argv, input = '') {
 
 export function main() {
   const realGh = process.env.MIVO_REAL_GH;
-  if (!realGh) { process.stderr.write('dry-run gh 垫片:缺少 MIVO_REAL_GH\n'); process.exit(127); }
+  if (!realGh) { process.stderr.write('dry-run gh 垫片:缺少 MIVO_REAL_GH\n'); process.exitCode = 127; return; }
   const args = process.argv.slice(2);
   let stdin = Buffer.alloc(0);
   try { if (!process.stdin.isTTY) stdin = readFileSync(0); } catch { /* 无 stdin */ }
@@ -41,8 +41,9 @@ export function main() {
     const line = `${new Date().toISOString()} BLOCKED gh ${args.map((a) => (a.length > 120 ? `${a.slice(0, 120)}…` : a)).join(' ')}\n`;
     if (process.env.MIVO_DRYRUN_LOG) { try { appendFileSync(process.env.MIVO_DRYRUN_LOG, line); } catch { /* 日志失败不影响拦截 */ } }
     process.stderr.write(`dry-run: 已拦下写操作 gh ${args.slice(0, 3).join(' ')}\n`);
-    process.exit(1);
+    process.exitCode = 1;
+    return;
   }
   const result = spawnSync(realGh, args, { input: stdin, stdio: ['pipe', 'inherit', 'inherit'] });
-  process.exit(result.status ?? 1);
+  process.exitCode = result.status ?? 1;
 }

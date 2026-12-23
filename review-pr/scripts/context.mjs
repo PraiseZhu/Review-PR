@@ -359,13 +359,15 @@ if (process.argv.includes('--scan-all')) {
     };
     atomicWriteJson(stateFile('last-scan-results.json'), scanResult);
     print(scanResult);
-    process.exit(complete ? 0 : 1);
+    process.exitCode = complete ? 0 : 1; // [MIVO-PATCH cli-output]
   } catch (e) {
     fail(e);
   }
+} else {
+  try { await runSingle(); } catch (e) { fail(e); }
 }
 
-try {
+async function runSingle() {
   const { owner, repo } = parseRepo();
   const pr = parsePR(process.argv[2]);
   const slug = `${owner}/${repo}`;
@@ -1909,6 +1911,4 @@ try {
     auto,
   });
   }
-} catch (e) {
-  fail(e);
 }

@@ -25,58 +25,64 @@ const original = flag('--original');
 const pr = flag('--pr');
 const token = flag('--token');
 const syncMain = process.argv.includes('--sync-main');
-if (!original) fail('缺少 --original <分支名>');
+// [MIVO-PATCH cli-output]
+function main() {
+  if (!original) return fail('缺少 --original <分支名>');
 
-let gitError = null;
-const body = {
-  currentBranch: null,
-  clean: null,
-  deletedBranch: false,
-  mainSynced: false,
-  defaultBranch: null,
-};
+  let gitError = null;
+  const body = {
+    currentBranch: null,
+    clean: null,
+    deletedBranch: false,
+    mainSynced: false,
+    defaultBranch: null,
+  };
 
-try {
-  git(['checkout', original]);
+  try {
+    git(['checkout', original]);
 
-  if (pr) {
-    const br = `pr-${pr}`;
-    const exists = git(['rev-parse', '--verify', '--quiet', br], { allowFail: true }).ok;
-    if (exists) {
-      git(['branch', '-D', br]);
-      body.deletedBranch = true;
+    if (pr) {
+      const br = `pr-${pr}`;
+      const exists = git(['rev-parse', '--verify', '--quiet', br], { allowFail: true }).ok;
+      if (exists) {
+        git(['branch', '-D', br]);
+        body.deletedBranch = true;
+      }
     }
+
+    if (syncMain) {
+      const sym = git(['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'], { allowFail: true });
+      body.defaultBranch = sym.ok && sym.stdout.trim()
+        ? sym.stdout.trim().replace(/^refs\/remotes\/origin\//, '')
+        : 'main';
+      git(['checkout', body.defaultBranch]);
+      body.mainSynced = git(['pull', '--ff-only', 'origin', body.defaultBranch], { allowFail: true }).ok;
+    }
+
+    body.clean = git(['status', '--porcelain']).stdout.trim() === '';
+    body.currentBranch = git(['rev-parse', '--abbrev-ref', 'HEAD']).stdout.trim();
+  } catch (e) {
+    gitError = String(e && e.message ? e.message : e);
   }
 
-  if (syncMain) {
-    const sym = git(['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'], { allowFail: true });
-    body.defaultBranch = sym.ok && sym.stdout.trim()
-      ? sym.stdout.trim().replace(/^refs\/remotes\/origin\//, '')
-      : 'main';
-    git(['checkout', body.defaultBranch]);
-    body.mainSynced = git(['pull', '--ff-only', 'origin', body.defaultBranch], { allowFail: true }).ok;
+  // 释放互斥锁——无论上面 git 收尾成败都执行
+  let lockReleased = false;
+  let lockNotOwner = false;
+  let lockError = null;
+  try {
+    const r = releaseLockOwned(token);
+    lockReleased = r.released;
+    lockNotOwner = r.notOwner;
+  } catch (e) {
+    lockError = String(e && e.message ? e.message : e);
   }
 
-  body.clean = git(['status', '--porcelain']).stdout.trim() === '';
-  body.currentBranch = git(['rev-parse', '--abbrev-ref', 'HEAD']).stdout.trim();
-} catch (e) {
-  gitError = String(e && e.message ? e.message : e);
+  if (gitError) {
+    print({ ok: false, error: gitError, lockReleased, lockNotOwner, lockError });
+    process.exitCode = 1;
+    return;
+  }
+  print({ ok: true, ...body, lockReleased, lockNotOwner, lockError });
 }
 
-// 释放互斥锁——无论上面 git 收尾成败都执行
-let lockReleased = false;
-let lockNotOwner = false;
-let lockError = null;
-try {
-  const r = releaseLockOwned(token);
-  lockReleased = r.released;
-  lockNotOwner = r.notOwner;
-} catch (e) {
-  lockError = String(e && e.message ? e.message : e);
-}
-
-if (gitError) {
-  print({ ok: false, error: gitError, lockReleased, lockNotOwner, lockError });
-  process.exit(1);
-}
-print({ ok: true, ...body, lockReleased, lockNotOwner, lockError });
+main();

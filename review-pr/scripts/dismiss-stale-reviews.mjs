@@ -40,7 +40,8 @@ import { putDismissal } from './dismiss-review.mjs';
 import { scrubSecrets } from './secret-scrub.mjs';
 import { selectGateReviewsToDismiss } from './review-markers.mjs';
 
-try {
+// [MIVO-PATCH cli-output]
+function main() {
   const { owner, repo } = parseRepo();
   const pr = parsePR(process.argv[2]);
   const dryRun = process.argv.includes('--dry-run');
@@ -61,11 +62,11 @@ try {
 
   if (meta.state !== 'OPEN') {
     print({ ok: true, pr, dismissed: false, reason: `PR state=${meta.state}(非 OPEN,无需清理)` });
-    process.exit(0);
+    return 0;
   }
   if (expectedHead && meta.headRefOid !== expectedHead) {
     print({ ok: false, pr, dismissed: false, reason: `dismiss 前 head 已变化(期望 ${expectedHead},实际 ${meta.headRefOid})` });
-    process.exit(2);
+    return 2;
   }
 
   const pages = ghJson([
@@ -80,7 +81,7 @@ try {
     .filter((review) => review.state === 'CHANGES_REQUESTED');
   if (changesRequestedReviews.length === 0) {
     print({ ok: true, pr, dismissed: false, reason: '没有 CHANGES_REQUESTED review,无需清理' });
-    process.exit(0);
+    return 0;
   }
 
   // 获取 viewer 身份
@@ -97,7 +98,7 @@ try {
       ok: true, pr, dismissed: false,
       reason: `${changesRequestedReviews.length} 条当前有效 CHANGES_REQUESTED 但都不是 viewer(${viewerLogin}) 的,不替别人撤 review`,
     });
-    process.exit(0);
+    return 0;
   }
 
   const otherCRs = changesRequestedReviews.filter((r) => !isOwn(r));
@@ -112,11 +113,11 @@ try {
       ok: true, pr, dismissed: false,
       reason: `${ownCRs.length} 条 viewer 自己的 CR + ${otherCRs.length} 条别人的当前有效 CR(作者:${[...new Set(otherCRs.map(r => r.user?.login ?? r.author?.login))].join('/')}),别人的还在 → 不单独 dismiss 自己的`,
     });
-    process.exit(0);
+    return 0;
   }
   if (ownCRs.length === 0) {
     print({ ok: true, pr, dismissed: false, reason: '没有可撤的旧格式/安全门 review；内容审查、未标记的旧 review 和当前 head 的 CR 保留，需完整重审后 Approve' });
-    process.exit(0);
+    return 0;
   }
 
   // ── 安全阀:调用方必须显式传 --gate-clean 确认 gates 已通过 ──
@@ -125,7 +126,7 @@ try {
       ok: true, pr, dismissed: false,
       reason: '缺少 --gate-clean 标记(调用方未确认当前 head 的格式门/安全门已通过),拒绝 dismiss。这是安全阀:防止脚本被误调而 dismiss 仍有问题的 review',
     });
-    process.exit(2);
+    return 2;
   }
 
   // ── 全满足 → dismiss 每条 viewer 自己的 CR ──
@@ -135,7 +136,7 @@ try {
       reason: `dry-run:将 dismiss ${ownCRs.length} 条 viewer(${viewerLogin}) 的 CHANGES_REQUESTED review`,
       reviewIds: ownCRs.map((r) => r.id),
     });
-    process.exit(0);
+    return 0;
   }
 
   const message = allowSameHeadFormat
@@ -189,7 +190,7 @@ try {
   if (appViewer && errors.length > 0) {
     print({ ok: false, pr, dismissed: false, partial: dismissed.length > 0, dismissedCount: dismissed.length, alreadyDismissed,
       errorCount: errors.length, dismissed, errors, message });
-    process.exit(2);
+    return 2;
   }
   if (errors.length > 0) {
     print({
@@ -211,7 +212,11 @@ try {
       message,
     });
   }
-  process.exit(0);
+  return 0;
+}
+
+try {
+  process.exitCode = main() ?? 0;
 } catch (e) {
   fail(new Error(scrubSecrets(e?.message ?? e)));
 }

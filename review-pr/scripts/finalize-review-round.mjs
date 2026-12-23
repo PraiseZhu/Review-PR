@@ -41,7 +41,8 @@ function historyReceipt(result) {
   return receipt;
 }
 
-try {
+// [MIVO-PATCH cli-output]
+async function main() {
   const planFile = arg('--plan');
   const plan = JSON.parse(readFileSync(planFile, 'utf8'));
   const token = arg('--lock-token');
@@ -53,7 +54,7 @@ try {
   await verifyQueueCompletion({ planFile, lockToken: token });
   if (existsSync(finalFile)) {
     print({ ok: true, alreadyFinalized: true, ...JSON.parse(readFileSync(finalFile, 'utf8')) });
-    process.exit(0);
+    return 0;
   }
 
   const resultDir = join(directory, 'results');
@@ -121,4 +122,8 @@ try {
   atomicWriteJson(finalFile, receipt);
   print({ ok: true, ...receipt, enteredCount: summary.review.enteredCount,
     skippedCount: summary.review.notEnteredCount, mergedCount: summary.merge.mergedCount, cardCount: cards.length });
+}
+
+try {
+  process.exitCode = await main() ?? 0;
 } catch (error) { fail(error); }

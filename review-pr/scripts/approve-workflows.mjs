@@ -31,14 +31,15 @@ import { parseRepo, parsePR, gh, ghJson, print, fail, loadRules } from './lib.mj
 const prRules = loadRules();
 const CI_SENSITIVE_RE = new RegExp((prRules.ciSensitivePaths ?? []).join('|'));
 
-try {
+// [MIVO-PATCH cli-output]
+function main() {
   const { owner, repo } = parseRepo();
   const pr = parsePR(process.argv[2]);
   const dryRun = process.argv.includes('--dry-run');
   const allowCiChanges = process.argv.includes('--allow-ci-changes');
   const expectedAt = process.argv.indexOf('--expected-head');
   const expectedHead = expectedAt >= 0 ? String(process.argv[expectedAt + 1] ?? '') : null;
-  if (expectedHead !== null && !/^[0-9a-f]{7,40}$/i.test(expectedHead)) fail('--expected-head 需要提交 SHA');
+  if (expectedHead !== null && !/^[0-9a-f]{7,40}$/i.test(expectedHead)) throw new Error('--expected-head 需要提交 SHA');
   const slug = `${owner}/${repo}`;
 
   // PR 元数据:head SHA(定位 workflow run)+ 是否跨仓库(action_required 只对 fork 出现)+ 文件清单(算 CI 改动)
@@ -51,7 +52,7 @@ try {
   if (expectedHead !== null && headSha.toLowerCase() !== expectedHead.toLowerCase()) {
     print({ ok: false, pr, headSha, expectedHead, approved: [], refused: true, headChanged: true,
       error: `PR head 已变为 ${headSha.slice(0, 12) || '(空)'},与判门时的 ${expectedHead.slice(0, 12)} 不同,不批准 workflow` });
-    process.exit(2);
+    return 2;
   }
   const files = (meta.files ?? []).map((f) => f.path);
   const ciFiles = (prRules.ciSensitivePaths?.length ? files.filter((p) => CI_SENSITIVE_RE.test(p)) : []);
@@ -94,19 +95,19 @@ try {
   // ── dry-run:纯检测,不动 ──
   if (dryRun) {
     print({ ...detection, approved: [], refused: false, note: 'dry-run:仅检测,未 approve' });
-    process.exit(0);
+    return 0;
   }
 
   // ── 探测本身失败 → 不瞎批,如实回报 ──
   if (probeError) {
     print({ ...detection, approved: [], refused: false, note: `无法查询待批 workflow:${probeError}` });
-    process.exit(0);
+    return 0;
   }
 
   // ── 无待批 run → 无事可做 ──
   if (awaitingRuns.length === 0) {
     print({ ...detection, approved: [], refused: false, note: '无 action_required 的 workflow run,无需 approve' });
-    process.exit(0);
+    return 0;
   }
 
   // ── 安全门:改了 CI 配置且未显式放行 → 拒绝真批(退 2) ──
@@ -118,7 +119,7 @@ try {
       reason: `PR 改动了 CI 配置文件(${ciFiles.join(' / ')})——approve 会执行被改过的 workflow,` +
         `已拒绝自动批准;需人工看过 CI 改动并确认后,加 --allow-ci-changes 重试。`,
     });
-    process.exit(2);
+    return 2;
   }
 
   // ── 逐个 approve(POST .../approve,无 body,成功 201)。单个失败不影响其余,如实汇总 ──
@@ -150,7 +151,11 @@ try {
       ? `已批 ${approved.length} 个,${failed.length} 个失败(见 failed)`
       : `已批准全部 ${approved.length} 个待批 workflow run`,
   });
-  process.exit(0);
+  return 0;
+}
+
+try {
+  process.exitCode = main() ?? 0;
 } catch (e) {
   fail(e);
 }

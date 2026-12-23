@@ -183,7 +183,7 @@ function readQuiesced() {
 }
 
 // 自检:只在 Mini 的临时文件上演练读写与比对,不碰线上文件。
-if (CLI.flags.has('selftest')) {
+function selftest() {
   const rel = 'mivo-prereview/_deploy-selftest.json';
   const results = [];
   const expectFail = (fn, what) => { try { fn(); results.push(`!! ${what} 应该失败却成功了`); } catch { results.push(`ok ${what} 按预期失败`); } };
@@ -200,7 +200,7 @@ if (CLI.flags.has('selftest')) {
   results.push(!readRemote('mini', rel).exists ? 'ok 删除' : '!! 删除后文件还在');
   results.push(`launchd state=${launchState()},锁=${JSON.stringify(lockHeld())}`);
   console.log(results.join('\n'));
-  process.exit(results.some((r) => r.startsWith('!!')) ? 1 : 0);
+  return results.some((r) => r.startsWith('!!')) ? 1 : 0;
 }
 
 // 部署记录
@@ -214,14 +214,17 @@ const STOP = arg('stop', 'pause');
 const MAX_WAIT_MS = Number(arg('max-wait-min', '180')) * MIN;
 const RECORD_DIR = arg('record-dir', path.join(os.homedir(), 'Library/Logs/mivo-prereview/deploy'));
 const PREVIEW = CLI.flags.has('preview');
-for (const [name, value, re] of [['new-skill', NEW_SKILL, /^[0-9a-f]{40}$/], ['old-skill', OLD_SKILL, /^[0-9a-f]{40}$/],
-  ['new-wf', NEW_WF, /^[0-9a-f]{64}$/], ['old-wf', OLD_WF, /^[0-9a-f]{64}$/]]) {
-  if (!re.test(value ?? '')) throw new Error(`--${name} 格式不对:${value}`);
+let RECORD_FILE;
+function validateDeployment() {
+  for (const [name, value, re] of [['new-skill', NEW_SKILL, /^[0-9a-f]{40}$/], ['old-skill', OLD_SKILL, /^[0-9a-f]{40}$/],
+    ['new-wf', NEW_WF, /^[0-9a-f]{64}$/], ['old-wf', OLD_WF, /^[0-9a-f]{64}$/]]) {
+    if (!re.test(value ?? '')) throw new Error(`--${name} 格式不对:${value}`);
+  }
+  if (PR && !(/^\d+$/.test(PR) && /^[0-9a-f]{40}$/.test(PR_HEAD ?? ''))) throw new Error('--pr 要和 40 位的 --pr-head 一起给');
+  if (!['pause', 'hold'].includes(STOP)) throw new Error(`--stop 只能是 pause 或 hold:${STOP}`);
+  if (!(MAX_WAIT_MS > 0)) throw new Error(`--max-wait-min 要是正数:${arg('max-wait-min')}`);
+  RECORD_FILE = path.join(RECORD_DIR, `deploy-${NEW_SKILL.slice(0, 7)}-${new Date().toISOString().replace(/[:.]/g, '').slice(0, 15)}.record.json`);
 }
-if (PR && !(/^\d+$/.test(PR) && /^[0-9a-f]{40}$/.test(PR_HEAD ?? ''))) throw new Error('--pr 要和 40 位的 --pr-head 一起给');
-if (!['pause', 'hold'].includes(STOP)) throw new Error(`--stop 只能是 pause 或 hold:${STOP}`);
-if (!(MAX_WAIT_MS > 0)) throw new Error(`--max-wait-min 要是正数:${arg('max-wait-min')}`);
-const RECORD_FILE = path.join(RECORD_DIR, `deploy-${NEW_SKILL.slice(0, 7)}-${new Date().toISOString().replace(/[:.]/g, '').slice(0, 15)}.record.json`);
 // bootout:'none' 没动过 launchd,'pending' 即将 bootout(落盘后才执行),'done' 已 bootout。孤儿停点回收(orphan-hold.mjs)只认 'none'。
 const record = { startedAt: nowIso(), on: SELF, argv: process.argv.slice(2), phases: [], originals: {}, switched: [], bootout: 'none' };
 // 拿锁成功之前不落盘:锁被占用时不动 Mini 和线上状态,也不写本次部署记录。
@@ -533,80 +536,85 @@ function finish(code) {
     say(`释放部署锁失败:${error.message}`);
     if (code === 0) code = 2;
   }
-  process.exit(code);
+  return code;
 }
 
 // 主流程
-try {
-  preflight();
-  if (PREVIEW) {
-    say('只读预检通过(--preview,没有写任何东西)');
-    process.exit(0);
-  }
-  record.stateAtStart = launchState();
-  acquireLock();
-  phase('只读预检通过');
-  if (record.needFetch) {
-    must(remote('mini', `git -C ${SKILL_REL} fetch --quiet origin ${NEW_SKILL} && git -C ${SKILL_REL} cat-file -e ${NEW_SKILL}^{commit}`), 'Mini 预取新提交');
-  }
-  stopPoint();
-  if (PR) mergePr();
+function deploy() {
+  validateDeployment();
   try {
-    switchTuple();
-    verifyTuple();
-  } catch (error) {
-    say(`切换或核对失败:${error.message}`);
-    const failed = revertSwitched();
-    record.error = error.message;
-    record.revertFailed = failed;
-    const mismatch = failed.length || record.merged ? [] : oldTupleMismatch();
-    record.tupleMismatch = mismatch;
-    try { save(); } catch (e) { say(`写部署记录失败:${e.message}`); }
-    if (failed.length || record.merged || mismatch.length) {
-      say(`保持停止,没有 bootstrap。${failed.length ? `退回失败:${failed.join(' | ')}。` : ''}${record.merged ? `#${PR} 已合入 main(${record.merged}),现在 workflow 是新的、tuple 其余部分是旧的:要么 revert 这个合并,要么修好后重新切。` : ''}${mismatch.length ? `退回后整组 tuple 不一致:${mismatch.join(';')}。要么把 main 上的 workflow 改回旧值,要么修好后重新切。` : ''}部署记录:${RECORD_FILE}`);
-      finish(2);
+    preflight();
+    if (PREVIEW) {
+      say('只读预检通过(--preview,没有写任何东西)');
+      return 0;
+    }
+    record.stateAtStart = launchState();
+    acquireLock();
+    phase('只读预检通过');
+    if (record.needFetch) {
+      must(remote('mini', `git -C ${SKILL_REL} fetch --quiet origin ${NEW_SKILL} && git -C ${SKILL_REL} cat-file -e ${NEW_SKILL}^{commit}`), 'Mini 预取新提交');
+    }
+    stopPoint();
+    if (PR) mergePr();
+    try {
+      switchTuple();
+      verifyTuple();
+    } catch (error) {
+      say(`切换或核对失败:${error.message}`);
+      const failed = revertSwitched();
+      record.error = error.message;
+      record.revertFailed = failed;
+      const mismatch = failed.length || record.merged ? [] : oldTupleMismatch();
+      record.tupleMismatch = mismatch;
+      try { save(); } catch (e) { say(`写部署记录失败:${e.message}`); }
+      if (failed.length || record.merged || mismatch.length) {
+        say(`保持停止,没有 bootstrap。${failed.length ? `退回失败:${failed.join(' | ')}。` : ''}${record.merged ? `#${PR} 已合入 main(${record.merged}),现在 workflow 是新的、tuple 其余部分是旧的:要么 revert 这个合并,要么修好后重新切。` : ''}${mismatch.length ? `退回后整组 tuple 不一致:${mismatch.join(';')}。要么把 main 上的 workflow 改回旧值,要么修好后重新切。` : ''}部署记录:${RECORD_FILE}`);
+        return finish(2);
+      }
+      releaseStop();
+      resumePrereview();
+      say(`已整组退回旧 tuple。部署记录:${RECORD_FILE}`);
+      return finish(1);
     }
     releaseStop();
     resumePrereview();
-    say(`已整组退回旧 tuple。部署记录:${RECORD_FILE}`);
-    finish(1);
-  }
-  releaseStop();
-  resumePrereview();
-  phase('整组上线完成');
-  say(`部署记录:${RECORD_FILE}`);
-  finish(0);
-} catch (error) {
-  let code = 1;
-  try {
-    record.error = error.message;
-    try { save(); } catch (e) { say(`写部署记录失败:${e.message}`); }
-    say(`失败:${error.message}`);
-    if (!PREVIEW && record.lockText && !record.switched.length && !record.merged) {
-      // 什么都没切:撤销停点。已经 bootout 的重新 bootstrap 旧代码。开始写停点之后就先核对整组是旧值:
-      // 不带 --pr 跨 workflow、或合并已生效却没读到 MERGED,main 上都已是新 workflow,这时保持停止。
-      const mismatch = record.stopStarted ? oldTupleMismatch() : [];
-      if (mismatch.length) {
-        record.tupleMismatch = mismatch;
-        try { save(); } catch (e) { say(`写部署记录失败:${e.message}`); }
-        say(`保持停止,不撤销可能已写的停点:整组 tuple 不一致:${mismatch.join(';')}。请人工核对 Mini 的 pause.json、deploy-hold.json、巡检维护标记和 launchd。部署记录:${RECORD_FILE}`);
-        finish(2);
+    phase('整组上线完成');
+    say(`部署记录:${RECORD_FILE}`);
+    return finish(0);
+  } catch (error) {
+    let code = 1;
+    try {
+      record.error = error.message;
+      try { save(); } catch (e) { say(`写部署记录失败:${e.message}`); }
+      say(`失败:${error.message}`);
+      if (!PREVIEW && record.lockText && !record.switched.length && !record.merged) {
+        // 什么都没切:撤销停点。已经 bootout 的重新 bootstrap 旧代码。开始写停点之后就先核对整组是旧值:
+        // 不带 --pr 跨 workflow、或合并已生效却没读到 MERGED,main 上都已是新 workflow,这时保持停止。
+        const mismatch = record.stopStarted ? oldTupleMismatch() : [];
+        if (mismatch.length) {
+          record.tupleMismatch = mismatch;
+          try { save(); } catch (e) { say(`写部署记录失败:${e.message}`); }
+          say(`保持停止,不撤销可能已写的停点:整组 tuple 不一致:${mismatch.join(';')}。请人工核对 Mini 的 pause.json、deploy-hold.json、巡检维护标记和 launchd。部署记录:${RECORD_FILE}`);
+          return finish(2);
+        }
+        try {
+          releaseStop();
+          if (record.bootout !== 'none' || record.phases.some((p) => p.name.includes('已 bootout'))) resumePrereview();
+          say('什么都没切,已撤销停点');
+        } catch (undo) {
+          say(`撤销停点也失败了:${undo.message},请人工核对 Mini 的 pause.json、deploy-hold.json、维护标记和 launchd`);
+          return finish(2);
+        }
       }
-      try {
-        releaseStop();
-        if (record.bootout !== 'none' || record.phases.some((p) => p.name.includes('已 bootout'))) resumePrereview();
-        say('什么都没切,已撤销停点');
-      } catch (undo) {
-        say(`撤销停点也失败了:${undo.message},请人工核对 Mini 的 pause.json、deploy-hold.json、维护标记和 launchd`);
-        finish(2);
-      }
+      const fin = toFinalizeFailure({ switchedCount: record.switched.length, stepCount: STEPS.length });
+      if (fin.code === 2) say(fin.message);
+      code = fin.code;
+    } catch (inner) {
+      say(`收尾失败:${inner.message}`);
+      code = 2;
     }
-    const fin = toFinalizeFailure({ switchedCount: record.switched.length, stepCount: STEPS.length });
-    if (fin.code === 2) say(fin.message);
-    code = fin.code;
-  } catch (inner) {
-    say(`收尾失败:${inner.message}`);
-    code = 2;
+    return finish(code);
   }
-  finish(code);
 }
+
+process.exitCode = CLI.flags.has('selftest') ? selftest() : deploy();

@@ -35,7 +35,8 @@ import { parseRepo, parsePR, gh, ghJson, print, fail, parseLastHoldMarker, readR
 
 const VALID_KINDS = new Set(['product', 'arch', 'security', 'coldUpdate', 'rules', 'pluginBase']);
 
-try {
+// [MIVO-PATCH cli-output]
+function main() {
   const { owner, repo } = parseRepo();
   const pr = parsePR(process.argv[2]);
   const slug = `${owner}/${repo}`;
@@ -206,7 +207,7 @@ try {
           : `写操作前 ${confirmedBy} 已不在最终维护者集合中`,
         confirmerPolicy: freshConfirmer,
       });
-      process.exit(0);
+      return 0;
     }
     // 1) 通过标记评论(只为尚未通过的类别发;标记是 context 重建状态的确定性记忆)
     let commented = false;
@@ -245,6 +246,10 @@ try {
       note: '通过标记持久有效:作者再 push 后,context.mjs 不再重新亮门。讨论 issue 在 Approve 放行时一并关闭。',
     });
   }
+}
+
+try {
+  process.exitCode = main() ?? 0;
 } catch (e) {
   fail(e);
 }

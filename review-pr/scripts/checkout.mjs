@@ -21,7 +21,7 @@ try {
 
   if (!wantBranch) {
     const f = git(['fetch', 'origin', `refs/pull/${pr}/head`], { allowFail: true });
-    if (!f.ok) fail(`git fetch refs/pull/${pr}/head 失败: ${f.stderr.trim()}`);
+    if (!f.ok) throw new Error(`git fetch refs/pull/${pr}/head 失败: ${f.stderr.trim()}`); // [MIVO-PATCH cli-output]
     git(['checkout', '--detach', 'FETCH_HEAD']);
     const head = git(['rev-parse', 'HEAD']).stdout.trim();
     print({ ok: true, detached: true, head, branch: null });
@@ -35,7 +35,7 @@ try {
       // 兜底:fetch PR head 到 pr-<N> 再 checkout
       const f = git(['fetch', 'origin', `refs/pull/${pr}/head:${branch}`], { allowFail: true });
       if (!f.ok) {
-        fail(`gh pr checkout 失败: ${r.stderr.trim()}\nfetch 兜底也失败: ${f.stderr.trim()}`);
+        throw new Error(`gh pr checkout 失败: ${r.stderr.trim()}\nfetch 兜底也失败: ${f.stderr.trim()}`); // [MIVO-PATCH cli-output]
       }
       git(['checkout', branch]);
     }

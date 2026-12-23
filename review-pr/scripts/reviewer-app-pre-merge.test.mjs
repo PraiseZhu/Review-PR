@@ -68,9 +68,10 @@ syncBuiltinESMExports();
       REVIEW_PR_VIEWER_LOGIN: 'maintainer', REVIEW_PR_VIEWER_ALIASES: '', REVIEW_PR_STATE_DIR: join(directory, 'state') };
     const child = spawnSync(process.execPath, [fileURLToPath(new URL('pre-merge-check.mjs', import.meta.url)), '1',
       '--expected-head', head, '--expected-base', base, '--expected-base-ref', 'main', '--expected-authority-digest', authority.digest],
-    { cwd: repoRoot, env, encoding: 'utf8' });
+    { cwd: repoRoot, env, encoding: 'utf8', timeout: 15000, maxBuffer: 8 * 1024 * 1024 });
+    assert.ifError(child.error);
     const out = JSON.parse(child.stdout);
-    return { out, stderr: child.stderr, fixture: JSON.parse(readFileSync(fixtureFile, 'utf8')) };
+    return { out, status: child.status, stderr: child.stderr, fixture: JSON.parse(readFileSync(fixtureFile, 'utf8')) };
   } finally { rmSync(directory, { recursive: true, force: true }); }
 }
 
@@ -111,4 +112,13 @@ test('Bot 的 Approve 不进维护者确认:即使 login 在维护者名单里',
   const released = (out) => JSON.stringify(out).includes('"github-approve"');
   assert.equal(released(human), true, '真人维护者的 Approve 应被识别');
   assert.equal(released(bot), false, 'Bot 的 Approve 不得被识别为维护者确认');
+});
+
+// [MIVO-PATCH cli-output] 放大已有回显字段，经过真实 pre-merge-check 子进程管道。
+test('合并被拦时大 JSON 仍可解析，退出码为 2', () => {
+  const login = 'a'.repeat(512 * 1024);
+  const { out, status } = runPreMerge({ login, __typename: 'User' });
+  assert.equal(status, 2);
+  assert.equal(out.canMerge, false);
+  assert.equal(out.approvalPolicy.author, login);
 });

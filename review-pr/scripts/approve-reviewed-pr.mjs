@@ -37,7 +37,8 @@ function existingReceipt(result, viewer, head) {
 let pr;
 let attempted = false;
 let verified = null;
-try {
+// [MIVO-PATCH cli-output]
+function main() {
   const { owner, repo } = parseRepo();
   pr = parsePR(process.argv[2]);
   const slug = `${owner}/${repo}`;
@@ -70,9 +71,9 @@ try {
     print({ ok: true, pr, approved: false, dryRun, expectedHead, viewer: identity.viewerLogin,
       approval: { status: 'blocked', code: 'bot-identity-forbidden', reason },
       failures: [{ code: 'bot-identity-forbidden', reason }], failedChecks: [reason], reason });
-    process.exit(2);
+    return true;
   };
-  refuseBot(readReviewIdentityOrEmpty());
+  if (refuseBot(readReviewIdentityOrEmpty())) return 2;
 
   const collect = () => {
     assertActiveReviewLock(lockToken);
@@ -80,7 +81,7 @@ try {
     const meta = ghJson(['pr', 'view', String(pr), '--repo', slug,
       '--json', 'state,isDraft,reviewDecision,author,headRefOid,baseRefName,baseRefOid,updatedAt']);
     const identity = readReviewIdentityOrEmpty();
-    refuseBot(identity);
+    if (refuseBot(identity)) return null;
     const viewer = identity.viewerLogin;
     let authority = null;
     let authorityError;
@@ -153,20 +154,20 @@ try {
       // 作者就是审查账号时,服务器审查靠它分清「只差另一位维护者 Approve」和「除此之外还有别的没过」。
       failures: failures.map(({ code, reason }) => ({ code, reason })),
       approvalPolicy: snapshot.policy, failedChecks: failures.map((item) => item.reason), reason: failures.map((item) => item.reason).join('; ') });
-    process.exit(2);
+    return true;
   };
 
   const initial = collect();
-  stop(initial);
+  if (!initial || stop(initial)) return 2;
   if (dryRun) {
     print({ ok: true, pr, approved: false, dryRun: true, viewer: initial.viewer, expectedHead,
       approval: { status: 'blocked', code: 'dry-run', reason: 'dry-run 已通过前置检查，未执行 Approve' }, approvalPolicy: initial.policy });
-    process.exit(0);
+    return 0;
   }
   // Repeat live authority/viewer/head/base/threads/other-review checks immediately
   // before either accepting an existing approval or posting a new one.
   const fresh = collect();
-  stop(fresh, sameReviewActor(fresh.viewer, initial.viewer) ? [] : [{ code: 'viewer-changed', reason: '写操作前 GitHub viewer 已变化' }]);
+  if (!fresh || stop(fresh, sameReviewActor(fresh.viewer, initial.viewer) ? [] : [{ code: 'viewer-changed', reason: '写操作前 GitHub viewer 已变化' }])) return 2;
   // 审查 App 要发布自己的审查:作者是维护者也不返回 exempt;作者在身份集合内时 viewerCanApprove=false,仍走 exempt(服务器据此改发 COMMENT)。
   const emitExempt = fresh.policy.approvalRequired === false && !fresh.receipt &&
     !(fresh.overriddenOwnCr && fresh.policy.viewerCanApprove) &&
@@ -190,7 +191,7 @@ try {
       ...(expectedBaseRef ? { expectedBaseRef } : {}),
       authority: { digest: fresh.authority.digest, teamHandle: fresh.authority.codeowners.teamHandle, memberCount: fresh.authority.memberCount },
     });
-    process.exit(0);
+    return 0;
   }
   const key = createHash('sha256').update(`${fresh.viewer.toLowerCase()}|${expectedHead.toLowerCase()}`).digest('hex').slice(0, 24);
   const journalFile = stateFile(`approval-${pr}-${key}.json`);
@@ -210,9 +211,9 @@ try {
       // [MIVO-PATCH self-review] 本次真的提交了 Approve,才写明盖掉的是哪一条人工打回。
       ...(approval.status === 'verified' && !alreadyApproved && fresh.overriddenOwnCr ? { overrodeOwnHumanCr: fresh.overriddenOwnCr } : {}),
       ...(approval.reason ? { reason: approval.reason } : {}) });
-    process.exit(approval.status === 'verified' ? 0 : 2);
+    return approval.status === 'verified' ? 0 : 2;
   };
-  if (fresh.receipt) complete(fresh.receipt, { alreadyApproved: true });
+  if (fresh.receipt) return complete(fresh.receipt, { alreadyApproved: true });
 
   let previous;
   if (existsSync(journalFile)) {
@@ -222,7 +223,7 @@ try {
           !same(previous.viewer, fresh.viewer) || !['posting', 'pending', 'verified', 'blocked'].includes(previous.status)) throw new Error('shape');
     } catch {
       journal.uncertainWrite = true;
-      complete(pendingApproval('之前的 Approve 投递记录损坏，无法排除已写入；仅回查，不重复提交', 'approval-journal-unreadable'));
+      return complete(pendingApproval('之前的 Approve 投递记录损坏，无法排除已写入；仅回查，不重复提交', 'approval-journal-unreadable'));
     }
   }
   if (previous) {
@@ -232,11 +233,11 @@ try {
   if (previous && ['posting', 'pending'].includes(previous.status) && journal.uncertainWrite) {
     const age = Date.now() - Date.parse(journal.attemptedAt);
     if (!Number.isFinite(age) || journal.repostCount >= 1) {
-      complete(pendingApproval('Approve 写入仍无法核验且自动重投额度已用完或记录不完整；需要维护者核对 review 后明确处置该投递记录',
+      return complete(pendingApproval('Approve 写入仍无法核验且自动重投额度已用完或记录不完整；需要维护者核对 review 后明确处置该投递记录',
         'approval-manual-reconciliation-required'), { reconciled: true });
     }
     if (age < APPROVAL_REPOST_AFTER_MS) {
-      complete(pendingApproval('Approve 结果尚未核验；等待至少 10 分钟并完整回查后才允许一次 guarded 重投',
+      return complete(pendingApproval('Approve 结果尚未核验；等待至少 10 分钟并完整回查后才允许一次 guarded 重投',
         'approval-reconciliation-pending'), { reconciled: true });
     }
     // Both complete pagination snapshots above found no effective approval.
@@ -260,28 +261,32 @@ try {
   if (response.ok) {
     try { receipt = approvalReceiptFromReview(JSON.parse(response.stdout), { viewer: fresh.viewer, head: expectedHead }); } catch { /* reconcile once */ }
   }
-  if (receipt) complete(receipt);
+  if (receipt) return complete(receipt);
   // A timeout or malformed successful response can hide a successful mutation.
   // Exactly one complete pagination pass is used to reconcile this attempt.
   receipt = existingReceipt(readReviewPages(slug, pr), fresh.viewer, expectedHead);
-  if (receipt) complete(receipt, { reconciled: true });
+  if (receipt) return complete(receipt, { reconciled: true });
   const limited = !response.ok && (/\bHTTP 429\b/.test(String(response.stderr ?? '')) ||
     /\bHTTP 403\b/.test(String(response.stderr ?? '')) && /rate.?limit|secondary|abuse/i.test(String(response.stderr ?? '')));
   if (limited) {
     journal.uncertainWrite = false; // GitHub explicitly rejected it before execution.
-    complete(pendingApproval('GitHub 暂时限制 Approve 请求；稍后重新检查并安全提交', 'approval-rate-limited'));
+    return complete(pendingApproval('GitHub 暂时限制 Approve 请求；稍后重新检查并安全提交', 'approval-rate-limited'));
   }
   const definiteReject = !response.ok && /\bHTTP (?:400|401|403|404|409|422)\b/.test(String(response.stderr ?? ''));
   if (definiteReject) {
     journal.uncertainWrite = false;
-    complete({ status: 'blocked', code: 'approval-rejected', reason: 'GitHub 明确拒绝 Approve，且回查未发现有效批准' });
+    return complete({ status: 'blocked', code: 'approval-rejected', reason: 'GitHub 明确拒绝 Approve，且回查未发现有效批准' });
   }
-  complete(pendingApproval('Approve 请求结果不明，回查尚未取得真实 review ID；未重复提交', 'approval-receipt-pending'));
+  return complete(pendingApproval('Approve 请求结果不明，回查尚未取得真实 review ID；未重复提交', 'approval-receipt-pending'));
+}
+
+try {
+  process.exitCode = main() ?? 0;
 } catch (error) {
   const reason = String(error?.message ?? error);
   const approval = verified || (attempted ? pendingApproval(`Approve 请求后未完成回执核验：${reason}`, 'approval-receipt-pending')
     : pendingApproval(`Approve 前置检查尚未完成：${reason}`, 'approval-check-pending'));
   print({ ok: false, ...(pr ? { pr } : {}), approved: approval.status === 'verified', approval,
     retry: approval.status === 'pending', reason, error: reason });
-  process.exit(1);
+  process.exitCode = 1;
 }

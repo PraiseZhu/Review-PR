@@ -55,14 +55,14 @@ import { createPrWriteGuard } from './pr-write-guard.mjs';
 import { notifyTargetBranch } from './target-branch-reminder.mjs';
 
 // ── 批量驱动(见文件头)──
-{
+async function runBatch() {
   const prArgs = process.argv.slice(2).filter((a) => /^#?\d+$/.test(a));
   if (prArgs.length > 1) {
     const flags = process.argv.slice(2).filter((a) => !/^#?\d+$/.test(a)); // --dry-run 等原样透传
     const SELF = fileURLToPath(import.meta.url);
     const results = await mapPool(prArgs, 1, (p) => spawnScriptJson(SELF, [p, ...flags]));
     print({ ok: true, batch: true, count: results.length, results });
-    process.exit(0);
+    return true;
   }
 }
 
@@ -113,7 +113,8 @@ function isSelfFixAuthor(author) {
   }
 }
 
-try {
+// [MIVO-PATCH cli-output]
+function main() {
   const { owner, repo } = parseRepo();
   const pr = parsePR(process.argv[2]);
   const prKey = String(pr);
@@ -132,7 +133,7 @@ try {
   if (process.argv.includes('--target-branch')) {
     const result = notifyTargetBranch({ ...binding, reviewOnly, dryRun }, { ghJson, fetchRestPages, fetchDefaultBranch, writeGh, readReviewIdentity: () => readReviewIdentity() });
     print(result);
-    process.exit(result.ok ? 0 : 1);
+    return result.ok ? 0 : 1;
   }
 
   // ── stale-rebase 提醒模式(状态键 `<PR>#stale-rebase`)──
@@ -151,7 +152,7 @@ try {
       const { behindBy, daysSinceRebase } = staleRebase;
       if (!staleRebase.verified) {
         print({ ok: false, pr, mode: 'stale-rebase', posted: false, reason: staleRebase.reason, author });
-        process.exit(1);
+        return 1;
       }
       if (!staleRebase.blocking) {
         if (state[staleKey] !== undefined && !dryRun) {
@@ -180,7 +181,7 @@ try {
         }
         if (alreadyCommented) {
           print({ ok: true, pr, mode: 'stale-rebase', posted: false, reason: 'already-commented', author, fingerprint });
-          process.exit(0);
+          return 0;
         }
         const mention = author ? `@${author} ` : '';
         const message = reviewOnly
@@ -205,7 +206,7 @@ try {
         }
       }
     }
-    process.exit(0);
+    return 0;
   }
 
   // ── 冲突提醒模式(与 thread 模式互斥的独立分支,状态键 `<PR>#conflict`)──
@@ -247,7 +248,7 @@ try {
         }
       }
     }
-    process.exit(0);
+    return 0;
   }
 
   // ── 受保护路径提醒模式(状态键 `<PR>#protected-path`)──
@@ -299,7 +300,7 @@ try {
         }
       }
     }
-    process.exit(0);
+    return 0;
   }
 
   const data = ghGraphql(GQL, { owner, repo, num: pr })?.data?.repository?.pullRequest ?? {};
@@ -361,6 +362,10 @@ try {
       }
     }
   }
+}
+
+try {
+  if (!await runBatch()) process.exitCode = main() ?? 0;
 } catch (e) {
   fail(e);
 }
