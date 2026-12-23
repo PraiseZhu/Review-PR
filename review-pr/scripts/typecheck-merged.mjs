@@ -36,21 +36,22 @@ function cleanup() {
   git(['reset', '--merge'], { allowFail: true });
 }
 
-try {
+// [MIVO-PATCH cli-output]
+function main() {
   const prArg = process.argv.slice(2).find((a) => /^#?\d+$/.test(a)) ?? null;
 
   // tsc 依赖本地 node_modules;缺装(典型:全新 worktree)时明确报错而不是让 run 抛
   // 一个含糊的 spawn 失败——消费方(auto 收尾健康检查)按 ok:false 静默跳过即可。
   const tscBin = path.join(ROOT, 'node_modules', '.bin', process.platform === 'win32' ? 'tsc.cmd' : 'tsc');
   if (!existsSync(tscBin)) {
-    fail(`未找到 ${tscBin}(node_modules 未安装?),无法 typecheck`);
+    return fail(`未找到 ${tscBin}(node_modules 未安装?),无法 typecheck`);
   }
 
   if (!currentMode) {
     // 1. fetch 最新 main
     const fetchResult = git(['fetch', 'origin', 'main'], { allowFail: true });
     if (!fetchResult.ok) {
-      fail(`git fetch origin main 失败: ${fetchResult.stderr.trim()}`);
+      return fail(`git fetch origin main 失败: ${fetchResult.stderr.trim()}`);
     }
 
     // 2. trial merge
@@ -73,10 +74,10 @@ try {
           mergeConflict: true,
           errors: ['与 main 存在合并冲突,无法进行 typecheck'],
         });
-        process.exit(0);
+        return;
       }
       // 非冲突的 merge 失败(罕见)
-      fail(`git merge origin/main 失败且非冲突: ${mergeResult.stderr.trim()}`);
+      return fail(`git merge origin/main 失败且非冲突: ${mergeResult.stderr.trim()}`);
     }
   }
 
@@ -121,6 +122,10 @@ try {
       note: totalErrors > 30 ? `共 ${totalErrors} 个错误,仅展示前 30 条` : undefined,
     });
   }
+}
+
+try {
+  main();
 } catch (e) {
   cleanup();
   fail(e);

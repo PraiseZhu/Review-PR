@@ -67,16 +67,17 @@ function stop(pr, failedChecks, extra = {}) {
   print({ ok: true, pr, merged: false, mergeAttempted, failedChecks, reason: failedChecks.join(';'), ...extra,
     ...(released ? { mergeLock: released } : {}),
     ...(released?.pending ? { pending: true, retry: true, mergeLock: released } : {}) });
-  process.exit(2);
+  return 2;
 }
 
-try {
+// [MIVO-PATCH cli-output]
+async function main() {
   const { owner, repo } = parseRepo();
   const pr = parsePR(process.argv[2]);
   const slug = `${owner}/${repo}`;
   // [MIVO-PATCH interactive-target] 维护者按本仓 admin 认的仓(新仓)由合并伙伴核对检查与模块负责人批准后合并,本脚本不合。
   if (loadRules().maintainerSource === MAINTAINER_SOURCE_REPO_ADMINS) {
-    stop(pr, ['此仓的 PR 由合并伙伴核对检查与模块负责人审批要求后合并']);
+    return stop(pr, ['此仓的 PR 由合并伙伴核对检查与模块负责人审批要求后合并']);
   }
   const lockToken = argValue('--lock-token');
   const expectedHead = argValue('--expected-head');
@@ -91,14 +92,14 @@ try {
   if (!expectedHead) initialFailures.push('缺少 --expected-head');
   if (!expectedAuthorityDigest) initialFailures.push('缺少 --expected-authority-digest');
   if (!['squash', 'merge', 'rebase'].includes(method)) initialFailures.push('--method 必须是 squash / merge / rebase');
-  if (initialFailures.length) stop(pr, initialFailures);
+  if (initialFailures.length) return stop(pr, initialFailures);
   // bot 身份只做审查和留痕,不合并:在占 base 锁、跑 pre-merge-check 和任何写入之前就拒绝。
   const refuseBot = (identity) => {
     if (!identity.isBot) return;
-    stop(pr, [`当前审查身份 ${identity.viewerLogin} 是 bot,不能合并 PR(合并只能由维护者本人账号执行)`],
+    return stop(pr, [`当前审查身份 ${identity.viewerLogin} 是 bot,不能合并 PR(合并只能由维护者本人账号执行)`],
       { code: 'bot-identity-forbidden', viewer: identity.viewerLogin });
   };
-  refuseBot(readReviewIdentityOrEmpty());
+  if (refuseBot(readReviewIdentityOrEmpty())) return 2;
   assertActiveReviewLock(lockToken);
 
   // Approve and code review run outside this short lock. This guarded entrypoint
@@ -110,7 +111,7 @@ try {
   if (!baseRefName || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(mergeBase ?? '') ||
       baseMeta.state !== 'OPEN' || baseMeta.headRefOid !== expectedHead ||
       baseMeta.baseRefOid !== mergeBase || expectedBaseRef && expectedBaseRef !== baseRefName) {
-    stop(pr, ['PR head/base/state 已变化，需重新核验 diff 后审查'], { code: 'base-or-head-changed' });
+    return stop(pr, ['PR head/base/state 已变化，需重新核验 diff 后审查'], { code: 'base-or-head-changed' });
   }
   const acquired = await acquireBaseMergeLock({ directory: STATE_DIR, repo: slug, baseRefName, pr, head: expectedHead,
     reconcileAbandoned: async (owner) => {
@@ -119,7 +120,7 @@ try {
         return current.state === 'CLOSED' || current.state === 'MERGED' && Boolean(current.mergedAt);
       } catch { return false; }
     } });
-  if (!acquired.acquired) stop(pr, [acquired.reason], { code: acquired.code, pending: true, retry: true });
+  if (!acquired.acquired) return stop(pr, [acquired.reason], { code: acquired.code, pending: true, retry: true });
   mergeLock = acquired;
   mergeLock.assertOwned();
   assertActiveReviewLock(lockToken);
@@ -154,7 +155,7 @@ try {
     ? Boolean(check.structuralBypassAvailable)
     : Boolean(check.normalMergeAvailable || check.canMerge);
   if (!routeAvailable) {
-    stop(pr, [
+    return stop(pr, [
       admin
         ? 'pre-merge-check 未授权 admin merge route'
         : 'pre-merge-check 未授权普通 merge route',
@@ -165,7 +166,7 @@ try {
   // 跟 pre-merge 绑定当前 viewer；否则 auth switch 后会拿旧账号的 bypass 结论给新账号用。
   // 写前复读:读不到身份就中止(同改动前:gh api user 失败直接抛错)。
   const identity = readReviewIdentity();
-  refuseBot(identity);
+  if (refuseBot(identity)) return 2;
   const viewerLogin = identity.viewerLogin;
   // 写入前最后一次完整 authority + PR 绑定。任何 Team/成员/权限/CODEOWNERS 变化都重新 review。
   const authority = fetchMaintainerAuthority({ owner, repo });
@@ -174,7 +175,7 @@ try {
     '--json', 'state,author,headRefOid,baseRefName,baseRefOid,reviewDecision,mergeable,mergeStateStatus,commits',
   ]);
   if (meta.baseRefName !== baseRefName || meta.baseRefOid !== mergeBase) {
-    stop(pr, ['写入前 base 分支或 SHA 已变化，需重新核验 diff 后审查'], { code: 'base-changed', preMerge: check });
+    return stop(pr, ['写入前 base 分支或 SHA 已变化，需重新核验 diff 后审查'], { code: 'base-changed', preMerge: check });
   }
   const policy = evaluateMaintainerApprovalPolicy({
     authorLogin: meta.author?.login ?? '',
@@ -220,7 +221,7 @@ try {
     state: meta.state,
   });
   if (!finalAuthorization.available) {
-    stop(pr, finalAuthorization.failedChecks, {
+    return stop(pr, finalAuthorization.failedChecks, {
       authority: { digest: authority.digest, teamHandle: authority.codeowners.teamHandle },
       approvalPolicy: policy,
     });
@@ -251,7 +252,7 @@ try {
       approvalPolicy: policy,
       preMerge: check,
     });
-    process.exit(0);
+    return 0;
   }
 
   // merge 是不可逆写入；禁止凭证 fallback 在最后一跳悄悄切换 GitHub 身份。
@@ -265,7 +266,7 @@ try {
     // Persist proof before unlinking: a crash in between remains reclaimable,
     // and a later OPEN PR is not mistaken for an unresolved mutation forever.
     mergeLock.markRejected(rejection);
-    stop(pr, [rejection.reason], { code: rejection.code, mergeAttempt: rejection });
+    return stop(pr, [rejection.reason], { code: rejection.code, mergeAttempt: rejection });
   }
   const mergedState = ghJson(['pr', 'view', String(pr), '--repo', slug, '--json', 'state,mergedAt']);
   const actuallyMerged = mergedState.state === 'MERGED' && Boolean(mergedState.mergedAt);
@@ -297,13 +298,18 @@ try {
     authority: { digest: authority.digest, teamHandle: authority.codeowners.teamHandle },
     approvalPolicy: policy,
   });
-  process.exit(0);
+  return 0;
+}
+
+try {
+  process.exitCode = await main() ?? 0;
 } catch (error) {
   const released = releaseMergeLock();
   if (released?.pending) {
     print({ ok: false, merged: false, mergeAttempted, pending: true, retry: true, mergeLock: released,
       code: 'merge-reconciliation-pending', reason: '合并写入结果不明，保留 base 锁记录供只读核验', error: error.message });
-    process.exit(1);
+    process.exitCode = 1;
+  } else {
+    fail(error);
   }
-  fail(error);
 }

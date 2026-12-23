@@ -34,7 +34,8 @@ import {
 import { putDismissal } from './dismiss-review.mjs';
 import { scrubSecrets } from './secret-scrub.mjs';
 
-try {
+// [MIVO-PATCH cli-output]
+function main() {
   const { owner, repo } = parseRepo();
   const pr = parsePR(process.argv[2]);
   const reviewClean = process.argv.includes('--review-clean');
@@ -118,7 +119,7 @@ try {
       failedChecks: policy.failedChecks,
       reason: policy.failedChecks.join(';'),
     });
-    process.exit(2);
+    return 2;
   }
 
   const message =
@@ -138,7 +139,7 @@ try {
       actualHead: meta.headRefOid,
       message,
     });
-    process.exit(0);
+    return 0;
   }
 
   // 写操作前最后一次绑定锁/head,避免失去租约或作者推新代码后仍撤 review。
@@ -176,7 +177,7 @@ try {
       reason: writeFailures.join(';'),
       failedChecks: writeFailures,
     });
-    process.exit(2);
+    return 2;
   }
 
   const dismissed = [];
@@ -255,7 +256,11 @@ try {
     viewer: policy.viewer,
     message,
   });
-  process.exit(errors.length === 0 ? 0 : 2);
+  return errors.length === 0 ? 0 : 2;
+}
+
+try {
+  process.exitCode = main() ?? 0;
 } catch (error) {
   fail(new Error(scrubSecrets(error?.message ?? error)));
 }

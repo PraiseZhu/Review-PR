@@ -24,38 +24,43 @@ import { atomicWriteJson } from './runtime-io.mjs';
 
 const i = process.argv.indexOf('--token');
 const token = i >= 0 ? process.argv[i + 1] : undefined;
-if (!token) fail('缺少 --token <prepare.mjs 输出的 lock.token>');
+// [MIVO-PATCH cli-output]
+function main() {
+  if (!token) return fail('缺少 --token <prepare.mjs 输出的 lock.token>');
 
-const payload = { startedAt: new Date().toISOString(), token };
+  const payload = { startedAt: new Date().toISOString(), token };
 
-let refreshed = false;
-let recreated = false;
-let lost = false;
-let error = null;
+  let refreshed = false;
+  let recreated = false;
+  let lost = false;
+  let error = null;
 
-try {
-  let raw = null;
   try {
-    raw = readFileSync(LOCK_FILE, 'utf8');
+    let raw = null;
+    try {
+      raw = readFileSync(LOCK_FILE, 'utf8');
+    } catch (e) {
+      if (e.code !== 'ENOENT') throw e;
+    }
+
+    if (raw == null) {
+      // 锁和绑定 authority 视为一个租约；任一丢失都不能只补半套后继续。
+      lost = true;
+    } else {
+      let cur = null;
+      try { cur = JSON.parse(raw).token ?? null; } catch { /* 旧格式 → 非本实例 */ }
+      if (cur === token) {
+        atomicWriteJson(LOCK_FILE, payload);
+        refreshed = true;
+      } else {
+        lost = true;
+      }
+    }
   } catch (e) {
-    if (e.code !== 'ENOENT') throw e;
+    error = String(e && e.message ? e.message : e);
   }
 
-  if (raw == null) {
-    // 锁和绑定 authority 视为一个租约；任一丢失都不能只补半套后继续。
-    lost = true;
-  } else {
-    let cur = null;
-    try { cur = JSON.parse(raw).token ?? null; } catch { /* 旧格式 → 非本实例 */ }
-    if (cur === token) {
-      atomicWriteJson(LOCK_FILE, payload);
-      refreshed = true;
-    } else {
-      lost = true;
-    }
-  }
-} catch (e) {
-  error = String(e && e.message ? e.message : e);
+  print({ ok: true, refreshed, recreated, lost, error });
 }
 
-print({ ok: true, refreshed, recreated, lost, error });
+main();

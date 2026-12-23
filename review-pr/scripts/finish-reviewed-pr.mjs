@@ -43,5 +43,5 @@ try {
     },
   });
   print(result);
-  process.exit(result.ok === false ? 1 : 0);
+  process.exitCode = result.ok === false ? 1 : 0; // [MIVO-PATCH cli-output]
 } catch (error) { fail(error); }

@@ -3829,7 +3829,8 @@ export function fail(error) {
   process.stdout.write(
     JSON.stringify({ ok: false, error: String(error?.message || error) }, null, 2) + '\n',
   );
-  process.exit(1);
+  // [MIVO-PATCH cli-output] 等待管道写完。调用方必须在此结束控制流。
+  process.exitCode = 1;
 }
 
 // ── open PR 集合快照与空转指纹(context.mjs --scan-all 落盘 + pre-check.mjs 比对共用)──

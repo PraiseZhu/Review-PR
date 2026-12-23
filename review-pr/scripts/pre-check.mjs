@@ -16,7 +16,8 @@ function arg(name) {
 function readState(file) {
   try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return {}; }
 }
-try {
+// [MIVO-PATCH cli-output]
+async function main() {
   const repoRoot = resolve(arg('--repo-root') || process.env.REVIEW_PR_REPO_ROOT || process.cwd());
   process.env.REVIEW_PR_REPO_ROOT = repoRoot;
   process.chdir(repoRoot);
@@ -25,7 +26,7 @@ try {
   const lock = readState(LOCK_FILE);
   if (Date.now() - Date.parse(lock.startedAt) < 60 * 60 * 1000) {
     process.stdout.write(JSON.stringify({ decision: 'skip', reason: 'lock-held' }) + '\n');
-    process.exit(2);
+    return 2;
   }
   // Update before deciding whether a session is needed, including empty rounds.
   // Re-exec once after a real update: imports already in memory still contain old code.
@@ -43,7 +44,7 @@ try {
       if (child.error) throw child.error;
       process.stdout.write(child.stdout ?? '');
       process.stderr.write(child.stderr ?? '');
-      process.exit(child.status ?? 1);
+      return child.status ?? 1;
     }
   }
   const { createCandidateList, parseReviewMode } = await import('./review-round.mjs');
@@ -60,7 +61,7 @@ try {
   if (unfinished.length) {
     process.stdout.write(JSON.stringify({ decision: 'run', reason: 'unfinished-round', mode,
       resumePlan: unfinished[0], incompleteRoundCount: unfinished.length, skillSync, historyRestore }) + '\n');
-    process.exit(0);
+    return 0;
   }
   // [MIVO-PATCH gate-bases] 配了 gateBases 才读默认分支(名单外分支不送审);读不到按失败,不放行。
   const { toGateBases } = await import('./gate-bases.mjs');
@@ -77,7 +78,11 @@ try {
   process.stdout.write(JSON.stringify({ decision: candidateCount ? 'run' : 'skip',
     reason: candidateCount ? 'candidates-ready' : 'no-review-candidates', runId: manifest.runId, mode,
     candidateList, candidateCount, skippedCount: manifest.skipped.length, skillSync, historyRestore }) + '\n');
-  process.exitCode = candidateCount ? 0 : 2;
+  return candidateCount ? 0 : 2;
+}
+
+try {
+  process.exitCode = await main() ?? 0;
 } catch (error) {
   // A failed query is not an empty list. Do not start on an old manifest.
   process.stderr.write(`[pre-check] ${error.message}\n`);

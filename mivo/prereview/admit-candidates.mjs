@@ -21,7 +21,7 @@ const readPlan = (file) => ({ ...JSON.parse(readFileSync(file, 'utf8')), release
 const print = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
 const sorted = (set) => [...set].sort((a, b) => a - b);
 
-try {
+async function main() {
   const repoRoot = resolve(arg('--repo-root') || process.env.REVIEW_PR_REPO_ROOT || process.cwd());
   process.env.REVIEW_PR_REPO_ROOT = repoRoot;
   process.chdir(repoRoot);
@@ -37,13 +37,13 @@ try {
   const { owner, repo } = parseRepo();
   if (args.includes('--authority-only')) {
     print({ ok: true, digest: fetchMaintainerAuthority({ owner, repo }).digest });
-    process.exit(0);
+    return 0;
   }
   const repository = `${owner}/${repo}`;
   const incompletePlans = findIncompleteRounds(STATE_DIR, repository, mode);
   if (args.includes('--incomplete-only')) {
     print({ ok: true, incompletePlans });
-    process.exit(0);
+    return 0;
   }
 
   const plans = incompletePlans.map(readPlan);
@@ -62,7 +62,11 @@ try {
   print({ ok: true, decision: candidateCount ? 'run' : 'skip', reason: candidateCount ? 'candidates-ready' : 'no-review-candidates',
     runId: manifest.runId, mode, candidateList, candidateCount, skippedCount: manifest.skipped.length,
     busyPrs: sorted(busy), excludedPrs: sorted(excluded), draftPrs: sorted(new Set(snapshot.filter((pr) => pr.isDraft).map((pr) => pr.number))), incompletePlans });
-  process.exitCode = candidateCount ? 0 : 2;
+  return candidateCount ? 0 : 2;
+}
+
+try {
+  process.exitCode = await main();
 } catch (error) {
   // 查询失败不等于没有候选:报失败,调用方下个检查点再试。
   print({ ok: false, error: error.message });

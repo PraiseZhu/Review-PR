@@ -34,12 +34,13 @@ const PR_QUERY = `
 
 const isBot = (a) => a?.__typename === 'Bot' || /\[bot\]$/i.test(a?.login ?? '');
 
-try {
+// [MIVO-PATCH cli-output]
+async function main() {
   const rules = loadRules();
   const cfg = rules.postMergeSweep ?? {};
   if (cfg.enabled === false) {
     print({ ok: true, skipped: 'disabled' });
-    process.exit(0);
+    return 0;
   }
   const { owner, repo } = parseRepo();
   const slug = `${owner}/${repo}`;
@@ -97,6 +98,10 @@ try {
     findings,
     note: 'findings 非空时汇总单列一组「合并后迟到意见」,写 PR 号 + bot + 条数;alreadyNotified=true 的不重复提醒。selfFixAuthors 的 PR 照常评论(收件人就是维护者本人,同时进汇总)',
   });
+}
+
+try {
+  process.exitCode = await main() ?? 0;
 } catch (e) {
   fail(e);
 }

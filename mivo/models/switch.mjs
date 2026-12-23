@@ -308,7 +308,7 @@ async function main() {
     for (const w of result.warnings ?? []) console.log(`告警:${w}`);
     if (result.available?.length) console.log(`网关上可用的模型:${result.available.join('、')}`);
   }
-  process.exit(result.exitCode);
+  process.exitCode = result.exitCode;
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
